@@ -13,9 +13,15 @@ import {
 } from "./ig-source.mjs";
 import { generateKirvemyaCaptions } from "./gemini-captioner.mjs";
 import { renderKirvemyaReel, downloadBinary } from "./renderer.mjs";
-import { loadState, saveState } from "./gist-state.mjs";
+import {
+  loadState,
+  saveState,
+  loadInboxUpdates,
+  clearInboxFiles,
+} from "./gist-state.mjs";
 import {
   pollOwnerUpdates,
+  parseTelegramUpdateObject,
   sendTelegramMessage,
   sendTelegramVideo,
   answerTelegramCallbackQuery,
@@ -174,6 +180,8 @@ function buildApprovalMessageAndKeyboard({
 const defaultDeps = {
   loadState,
   saveState,
+  loadInboxUpdates,
+  clearInboxFiles,
   pollOwnerUpdates,
   sendTelegramMessage,
   sendTelegramVideo,
@@ -191,7 +199,20 @@ const defaultDeps = {
 };
 
 export async function runCycle(config, customDeps = defaultDeps) {
-  const deps = { ...defaultDeps, ...customDeps };
+  const mockedStateOnly =
+    customDeps !== defaultDeps &&
+    Boolean(customDeps?.loadState) &&
+    !customDeps?.loadInboxUpdates;
+  const deps = {
+    ...defaultDeps,
+    ...(mockedStateOnly
+      ? {
+          loadInboxUpdates: async () => [],
+          clearInboxFiles: async () => {},
+        }
+      : {}),
+    ...customDeps,
+  };
   const {
     botToken,
     allowedChatId,
@@ -255,15 +276,27 @@ export async function runCycle(config, customDeps = defaultDeps) {
     }
   }
 
-  // 2. Poll incoming Telegram messages & inline button callbacks from owner
+  // 2. Drain instant webhook Gist inbox + fallback pollOwnerUpdates
+  const inboxItems = await deps.loadInboxUpdates({ gistId, githubToken });
+  const inboxMessages = [];
+  const inboxCallbacks = [];
+  for (const item of inboxItems) {
+    if (item.updateId < state.telegramOffset) continue;
+    state.telegramOffset = Math.max(state.telegramOffset, item.updateId + 1);
+    if (!item.update) continue;
+    const parsed = parseTelegramUpdateObject(item.update, allowedChatId);
+    if (parsed.message) inboxMessages.push(parsed.message);
+    if (parsed.callback) inboxCallbacks.push(parsed.callback);
+  }
+
   const polled = await deps.pollOwnerUpdates({
     botToken,
     allowedChatId,
     offset: state.telegramOffset,
   });
-  state.telegramOffset = polled.nextOffset;
-  const messages = polled.messages || [];
-  const callbacks = polled.callbacks || [];
+  state.telegramOffset = Math.max(state.telegramOffset, polled.nextOffset || 0);
+  const messages = [...inboxMessages, ...(polled.messages || [])];
+  const callbacks = [...inboxCallbacks, ...(polled.callbacks || [])];
 
   const immediateJobs = [];
 
@@ -635,6 +668,13 @@ export async function runCycle(config, customDeps = defaultDeps) {
   }
 
   await deps.saveState({ gistId, githubToken, state });
+  if (inboxItems.length > 0) {
+    await deps.clearInboxFiles({
+      gistId,
+      githubToken,
+      filenames: inboxItems.map((i) => i.filename),
+    });
+  }
 
   // 3. Determine jobs to execute in this cycle
   const jobsToRun = [...immediateJobs];
@@ -732,6 +772,13 @@ export async function runCycle(config, customDeps = defaultDeps) {
             state.postedIds.push(job.tweetId);
           }
           await deps.saveState({ gistId, githubToken, state });
+  if (inboxItems.length > 0) {
+    await deps.clearInboxFiles({
+      gistId,
+      githubToken,
+      filenames: inboxItems.map((i) => i.filename),
+    });
+  }
         } finally {
           await deps.deleteEphemeralReleaseVideo({
             githubRepo,
@@ -769,6 +816,13 @@ export async function runCycle(config, customDeps = defaultDeps) {
         state.postedIds.push(job.tweetId);
       }
       await deps.saveState({ gistId, githubToken, state });
+  if (inboxItems.length > 0) {
+    await deps.clearInboxFiles({
+      gistId,
+      githubToken,
+      filenames: inboxItems.map((i) => i.filename),
+    });
+  }
     } catch (err) {
       if (job.fromQueue && !igPublishedOk && (job.retries || 0) < 1) {
         state.queue.unshift({ ...job, retries: (job.retries || 0) + 1 });
@@ -779,6 +833,13 @@ export async function runCycle(config, customDeps = defaultDeps) {
         text: `❌ Video hazırlama/paylaşma hatası (${job.tweetId}): ${err.message}`,
       });
       await deps.saveState({ gistId, githubToken, state });
+  if (inboxItems.length > 0) {
+    await deps.clearInboxFiles({
+      gistId,
+      githubToken,
+      filenames: inboxItems.map((i) => i.filename),
+    });
+  }
     } finally {
       for (const p of [outPath, localInputPath]) {
         try {
