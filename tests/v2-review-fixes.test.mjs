@@ -49,7 +49,7 @@ test("generateKirvemyaCaptions preserves leading digits like '2027ye girerken...
       apiKey: "AIza_KEY",
       fetchImpl: mockFetch,
     });
-    assert.match(calledUrl, /gemini-flash-latest:generateContent/);
+    assert.match(calledUrl, /gemini-3-flash-preview:generateContent/);
     assert.deepEqual(out, [
       "2027ye girerken bizim heyecan seviyesi ektedir",
       "3 gündür uyumayan ben",

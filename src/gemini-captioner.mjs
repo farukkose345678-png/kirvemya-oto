@@ -123,6 +123,8 @@ function prepareInlineVideoBuffer(mp4Path) {
   }
 }
 
+const GEMINI_MODELS = ["gemini-3-flash-preview", "gemini-flash-lite-latest"];
+
 export async function generateKirvemyaCaptions({
   mp4Path,
   apiKey,
@@ -135,45 +137,58 @@ export async function generateKirvemyaCaptions({
   const videoBuf = prepareInlineVideoBuffer(mp4Path);
   const b64Video = videoBuf.toString("base64");
 
-  const url =
-    `https://generativelanguage.googleapis.com/v1beta/models/` +
-    `gemini-flash-latest:generateContent?key=${encodeURIComponent(apiKey)}`;
-
-  const res = await fetchImpl(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      contents: [
-        {
-          parts: [
-            {
-              inline_data: {
-                mime_type: "video/mp4",
-                data: b64Video,
-              },
+  const reqBody = JSON.stringify({
+    contents: [
+      {
+        parts: [
+          {
+            inline_data: {
+              mime_type: "video/mp4",
+              data: b64Video,
             },
-            { text: KIRVEMYA_PROMPT },
-          ],
-        },
-      ],
-      generationConfig: {
-        responseMimeType: "application/json",
-        temperature: 0.85,
+          },
+          { text: KIRVEMYA_PROMPT },
+        ],
       },
-    }),
+    ],
+    generationConfig: {
+      responseMimeType: "application/json",
+      temperature: 0.85,
+    },
   });
 
-  if (!res.ok) {
-    const errText = await res.text().catch(() => `HTTP ${res.status}`);
-    throw new Error(`Gemini API hatası (HTTP ${res.status}): ${errText.slice(0, 300)}`);
+  let lastErr = null;
+  for (const modelName of GEMINI_MODELS) {
+    try {
+      const url =
+        `https://generativelanguage.googleapis.com/v1beta/models/` +
+        `${modelName}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+      const res = await fetchImpl(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: reqBody,
+        signal: AbortSignal.timeout(45000),
+      });
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => `HTTP ${res.status}`);
+        throw new Error(
+          `Gemini API hatası (${modelName} HTTP ${res.status}): ${errText.slice(0, 300)}`
+        );
+      }
+
+      const data = await res.json();
+      const rawText =
+        data?.candidates?.[0]?.content?.parts
+          ?.filter((p) => !p?.thought)
+          ?.map((p) => p.text || "")
+          .join("\n") || "";
+
+      return parseThreeOptions(rawText);
+    } catch (err) {
+      lastErr = err;
+    }
   }
-
-  const data = await res.json();
-  const rawText =
-    data?.candidates?.[0]?.content?.parts
-      ?.filter((p) => !p?.thought)
-      ?.map((p) => p.text || "")
-      .join("\n") || "";
-
-  return parseThreeOptions(rawText);
+  throw lastErr || new Error("Gemini başlık üretimi başarısız oldu.");
 }
