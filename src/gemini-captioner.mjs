@@ -198,3 +198,85 @@ export async function generateKirvemyaCaptions({
   }
   throw lastErr || new Error("Gemini başlık üretimi başarısız oldu.");
 }
+
+export async function translateTweetToTurkish({
+  text,
+  apiKey,
+  fetchImpl = fetch,
+}) {
+  const cleanSource = String(text || "").trim();
+  if (!cleanSource) {
+    throw new Error("Çevrilecek metin boş.");
+  }
+  if (!apiKey) {
+    throw new Error("GEMINI_API_KEY tanımlı değil.");
+  }
+
+  const prompt =
+    `Aşağıdaki yabancı dildeki X (Twitter) paylaşım metnini anlamını hiç değiştirmeden, ` +
+    `ekstra espri, argo, yorum, hashtag veya emoji EKLEMEDEN birebir ve doğal, akıcı bir Türkçeye çevir.\n\n` +
+    `Orijinal metin: ${JSON.stringify(cleanSource)}\n\n` +
+    `Yanıt olarak SADECE şu JSON nesnesini döndür: {"translation": "Türkçe çeviri"}`;
+
+  const reqBody = JSON.stringify({
+    contents: [{ parts: [{ text: prompt }] }],
+    generationConfig: {
+      responseMimeType: "application/json",
+      temperature: 0.2,
+    },
+  });
+
+  let lastErr = null;
+  for (const modelName of GEMINI_MODELS) {
+    try {
+      const url =
+        `https://generativelanguage.googleapis.com/v1beta/models/` +
+        `${modelName}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+      const res = await fetchImpl(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: reqBody,
+        signal: AbortSignal.timeout(30000),
+      });
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => `HTTP ${res.status}`);
+        throw new Error(
+          `Gemini çeviri hatası (${modelName} HTTP ${res.status}): ${errText.slice(0, 250)}`
+        );
+      }
+
+      const data = await res.json();
+      const rawText =
+        data?.candidates?.[0]?.content?.parts
+          ?.filter((p) => !p?.thought)
+          ?.map((p) => p.text || "")
+          .join("\n")
+          .trim() || "";
+
+      const stripped = rawText
+        .replace(/^```(?:json)?\s*/i, "")
+        .replace(/\s*```$/i, "")
+        .trim();
+      let translated = "";
+      try {
+        const parsed = JSON.parse(stripped);
+        translated =
+          typeof parsed === "string"
+            ? parsed
+            : parsed?.translation || (Array.isArray(parsed) ? parsed[0] : "");
+      } catch {
+        translated = stripped;
+      }
+      const cleaned = cleanGeneratedCaption(translated);
+      if (!cleaned) {
+        throw new Error("Boş çeviri döndü.");
+      }
+      return cleaned;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error("Tweet Türkçeye çevrilemedi.");
+}

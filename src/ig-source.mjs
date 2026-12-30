@@ -96,7 +96,7 @@ export function parseUserNoteIntent(rawNote) {
   const customCaption =
     remainingLines
       .join("\n")
-      .replace(/^[,.\-–—\s]+|[,.\s]+$/g, "")
+      .replace(/^[,.\-–—\s]+|[,\s]+$/g, "")
       .trim() || null;
 
   return {

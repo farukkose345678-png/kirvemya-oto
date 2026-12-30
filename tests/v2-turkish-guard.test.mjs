@@ -24,11 +24,11 @@ test("isTurkishText distinguishes English tweets (Range Rover) from Turkish twee
   );
 });
 
-test("English X post (2138004869286175072) NEVER publishes in English; stages Onay/Red with 3 Gemini Turkish options adapted from the English context", async () => {
+test("English X post (2138004869286175072) NEVER publishes in English; stages Onay/Red with faithful Turkish translation of the original post", async () => {
   let state = { ...defaultState() };
   const igPublished = [];
   const stagedVideos = [];
-  let geminiCalledWith = null;
+  let translateCalledWith = null;
 
   await runCycle(
     {
@@ -70,13 +70,9 @@ test("English X post (2138004869286175072) NEVER publishes in English; stages On
         fs.writeFileSync(dest, Buffer.from("mp4"));
         return dest;
       },
-      generateKirvemyaCaptions: async (args) => {
-        geminiCalledWith = args;
-        return [
-          "Range Rover'ın oradan geçişi neden o kadar para ettiğini tek videoda özetlemiş",
-          "Paranın satın alabildiği en net güven hissi şu olabilir",
-          "Bizim araba şuraya uzaktan baksa sanayiden çıkamaz",
-        ];
+      translateTweetToTurkish: async (args) => {
+        translateCalledWith = args;
+        return "Range Rover'ın oradan geçiş şekli neden bu kadar pahalı olduğunu anlamanızı sağlıyor.";
       },
       sendTelegramVideo: async (opts) => {
         stagedVideos.push(opts);
@@ -91,13 +87,11 @@ test("English X post (2138004869286175072) NEVER publishes in English; stages On
   );
 
   assert.equal(igPublished.length, 0, "must NEVER auto-publish X link without Onay/Red");
-  assert.ok(geminiCalledWith, "must call Gemini to generate Turkish captions for English tweet");
-  assert.match(geminiCalledWith.referenceContext, /Range Rover/);
+  assert.ok(translateCalledWith, "must translate foreign X tweet faithfully into Turkish");
+  assert.match(translateCalledWith.text, /Range Rover/);
   assert.equal(state.pendingApprovals.length, 1);
   assert.deepEqual(state.pendingApprovals[0].options, [
-    "Range Rover'ın oradan geçişi neden o kadar para ettiğini tek videoda özetlemiş",
-    "Paranın satın alabildiği en net güven hissi şu olabilir",
-    "Bizim araba şuraya uzaktan baksa sanayiden çıkamaz",
+    "Range Rover'ın oradan geçiş şekli neden bu kadar pahalı olduğunu anlamanızı sağlıyor.",
   ]);
   assert.ok(
     !state.pendingApprovals[0].options.some((o) => /The way the Range Rover/i.test(o)),

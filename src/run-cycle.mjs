@@ -22,7 +22,10 @@ import {
   parseUserNoteIntent,
   sanitizeIgUsername,
 } from "./ig-source.mjs";
-import { generateKirvemyaCaptions } from "./gemini-captioner.mjs";
+import {
+  generateKirvemyaCaptions,
+  translateTweetToTurkish,
+} from "./gemini-captioner.mjs";
 import { renderKirvemyaReel, downloadBinary } from "./renderer.mjs";
 import {
   loadState,
@@ -201,6 +204,7 @@ const defaultDeps = {
   fetchTweetMedia,
   fetchInstagramReelMedia,
   generateKirvemyaCaptions,
+  translateTweetToTurkish,
   renderKirvemyaReel,
   downloadBinary,
   uploadEphemeralReleaseVideo,
@@ -549,10 +553,17 @@ export async function runCycle(config, customDeps = defaultDeps) {
 
     if (cmd.kind === "post") {
       const needsApproval = Boolean(cmd.requireApproval || requireApprovalForAll);
+
+      // If user re-sends a link while an older unapproved preview card exists, replace the old pending card cleanly!
+      if (state.pendingApprovals.some((p) => p.sourceId === cmd.tweetId)) {
+        state.pendingApprovals = state.pendingApprovals.filter(
+          (p) => p.sourceId !== cmd.tweetId
+        );
+      }
+
       const inActivePipeline =
         state.queue.some((q) => q.tweetId === cmd.tweetId) ||
-        immediateJobs.some((j) => j.tweetId === cmd.tweetId) ||
-        state.pendingApprovals.some((p) => p.sourceId === cmd.tweetId);
+        immediateJobs.some((j) => j.tweetId === cmd.tweetId);
       const alreadyDone =
         inActivePipeline ||
         (!needsApproval && state.postedIds.includes(cmd.tweetId));
@@ -611,11 +622,16 @@ export async function runCycle(config, customDeps = defaultDeps) {
             options = [cmd.customCaption];
           } else if (defaultTurkishXCaption) {
             options = [defaultTurkishXCaption];
+          } else if (foreignReferenceContext && geminiApiKey) {
+            const faithfulTr = await deps.translateTweetToTurkish({
+              text: foreignReferenceContext,
+              apiKey: geminiApiKey,
+            });
+            options = [faithfulTr];
           } else if (geminiApiKey) {
             options = await deps.generateKirvemyaCaptions({
               mp4Path: stageRawPath,
               apiKey: geminiApiKey,
-              referenceContext: foreignReferenceContext,
             });
           }
 
