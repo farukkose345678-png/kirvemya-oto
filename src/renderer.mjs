@@ -7,6 +7,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ASSETS_DIR = path.resolve(__dirname, "..", "assets");
 
+export const THEME_BG_HEX = "#141C28";
+
 const BROWSER_CANDIDATES = [
   process.env.CHROME_PATH,
   "/usr/bin/google-chrome",
@@ -41,18 +43,21 @@ export function parseProbeInfo(info) {
 
   const sDur = Number(vStream.duration);
   const fDur = Number(info?.format?.duration);
-  const rawDuration = Number.isFinite(sDur) && sDur > 0
-    ? sDur
-    : Number.isFinite(fDur) && fDur > 0
-      ? fDur
-      : 10;
+  const rawDuration =
+    Number.isFinite(sDur) && sDur > 0
+      ? sDur
+      : Number.isFinite(fDur) && fDur > 0
+        ? fDur
+        : 10;
 
   let width = Number(vStream.width);
   let height = Number(vStream.height);
 
   let rot = Number(vStream?.tags?.rotate || 0);
   if (!rot && Array.isArray(vStream?.side_data_list)) {
-    const rotData = vStream.side_data_list.find((d) => d.rotation !== undefined);
+    const rotData = vStream.side_data_list.find(
+      (d) => d.rotation !== undefined
+    );
     if (rotData) rot = Number(rotData.rotation);
   }
   if (Math.abs(rot) % 180 === 90) {
@@ -76,24 +81,29 @@ export function computeLayoutBounds({
 }) {
   const avatarSize = 90;
   const captionLineHeight = 47;
-  const gapAvatarToText = lineCount > 0 ? 40 : 0;
-  const gapTextToVideo = 34;
-  const topMinMargin = 180;
-  const bottomMinMargin = 140;
+  const gapAvatarToText = lineCount > 0 ? 36 : 0;
+  const gapTextToVideo = 32;
+  const topMinMargin = 168;
+  const bottomMinMargin = 66;
 
   const textBlockHeight = lineCount * captionLineHeight;
-  const headerPlusText = avatarSize + gapAvatarToText + textBlockHeight + gapTextToVideo;
+  const headerPlusText =
+    avatarSize + gapAvatarToText + textBlockHeight + gapTextToVideo;
 
-  const maxAvailableVidH = Math.max(320, H - topMinMargin - bottomMinMargin - headerPlusText);
+  const maxAvailableVidH = Math.max(
+    320,
+    H - topMinMargin - bottomMinMargin - headerPlusText
+  );
   const maxVidW = 884;
-  const maxVidH = Math.min(1080, maxAvailableVidH);
+  const maxVidH = Math.floor(Math.min(1464, maxAvailableVidH) / 2) * 2;
   const aspect = srcWidth / srcHeight;
 
   let vidW = maxVidW;
   let vidH = Math.round(vidW / aspect);
   if (vidH > maxVidH) {
     vidH = maxVidH;
-    vidW = Math.round(vidH * aspect);
+    // Allow up to 15% overscan cover so 9:16 Reels fill the full 884px card width
+    vidW = Math.min(maxVidW, Math.round(vidH * aspect * 1.15));
   }
   vidW = Math.max(2, Math.round(vidW / 2) * 2);
   vidH = Math.max(2, Math.round(vidH / 2) * 2);
@@ -119,63 +129,28 @@ export function computeLayoutBounds({
   };
 }
 
-export async function downloadBinary(url, destPath, fetchImpl = fetch) {
-  if (!url || typeof url !== "string") {
-    throw new Error("İndirilecek geçerli bir video URL'si bulunamadı.");
-  }
-  const res = await fetchImpl(url, {
-    headers: { "User-Agent": "Mozilla/5.0 (compatible; KirvemyaBot/1.0)" },
-  });
-  if (!res.ok) {
-    throw new Error(`Video indirilemedi (HTTP ${res.status})`);
-  }
-  const contentType = String(res.headers?.get?.("content-type") || "");
-  if (/text\/html/i.test(contentType)) {
-    throw new Error("Video yerine HTML giriş sayfası döndü; lütfen videoyu direkt Telegram'a ilet.");
-  }
-  fs.mkdirSync(path.dirname(destPath), { recursive: true });
-  fs.writeFileSync(destPath, Buffer.from(await res.arrayBuffer()));
-  return destPath;
-}
-
-function probeVideo(videoPath) {
-  const out = execFileSync(
-    "ffprobe",
-    [
-      "-v",
-      "quiet",
-      "-print_format",
-      "json",
-      "-show_format",
-      "-show_streams",
-      videoPath,
-    ],
-    { encoding: "utf8" }
+export function buildVideoFilterComplex(layout) {
+  return (
+    `[0:v]scale=${layout.vidW}:${layout.vidH}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=lanczos,crop=${layout.vidW}:${layout.vidH},setsar=1,pad=1080:1920:${layout.vidX}:${layout.vidY}:color=${THEME_BG_HEX}[bg];` +
+    `[bg][2:v]overlay=${layout.timerX}:${layout.timerY}:eof_action=repeat:format=auto[with_timer];` +
+    `[with_timer][1:v]overlay=0:0:format=auto,setsar=1,format=yuv420p[outv]`
   );
-  return parseProbeInfo(JSON.parse(out));
 }
 
-function generateOverlayAndTimerFrames({
-  browserPath,
-  tweetText,
+export function buildOverlayHtml({
+  W,
+  H,
   srcWidth,
   srcHeight,
-  durationSec,
-  workDir,
+  totalCountdownStart,
+  timerFrameCount,
+  tweetText,
+  avatarBase64,
+  chirpRegularB64,
+  chirpMediumB64,
+  chirpBoldB64,
 }) {
-  const W = 1080;
-  const H = 1920;
-
-  const avatarBase64 = fs.readFileSync(path.join(ASSETS_DIR, "avatar.png")).toString("base64");
-  const chirpRegularB64 = fs.readFileSync(path.join(ASSETS_DIR, "Chirp-Regular.woff2")).toString("base64");
-  const chirpMediumB64 = fs.readFileSync(path.join(ASSETS_DIR, "Chirp-Medium.woff2")).toString("base64");
-  const chirpBoldB64 = fs.readFileSync(path.join(ASSETS_DIR, "Chirp-Bold.woff2")).toString("base64");
-
-  const totalCountdownStart = Math.max(1, Math.floor(durationSec));
-  const timerFrameCount = Math.ceil(durationSec) + 2;
-
-  const htmlPath = path.join(workDir, "overlay_render.html");
-  const html = `<!DOCTYPE html>
+  return `<!DOCTYPE html>
 <html lang="tr">
 <head>
 <meta charset="utf-8" />
@@ -196,13 +171,16 @@ function generateOverlayAndTimerFrames({
   const totalCountdownStart = ${totalCountdownStart}, timerFrameCount = ${timerFrameCount};
   const tweetText = ${escapeScriptJson(tweetText)};
   const avatarSrc = ${escapeScriptJson(`data:image/png;base64,${avatarBase64}`)};
+  const themeBgHex = ${escapeScriptJson(THEME_BG_HEX)};
   const computeLayoutBounds = ${computeLayoutBounds.toString()};
 
   await Promise.all([
-    document.fonts.load('400 35px "Chirp"'),
+    document.fonts.load('400 28.5px "Chirp"'),
     document.fonts.load('400 22px "Chirp"'),
-    document.fonts.load('700 33.5px "Chirp"'),
-    document.fonts.load('700 30px "Chirp"'),
+    document.fonts.load('400 35px "Chirp"'),
+    document.fonts.load('700 26px "Chirp"'),
+    document.fonts.load('700 30.5px "Chirp"'),
+    document.fonts.load('700 35px "Chirp"'),
   ]);
   await document.fonts.ready;
 
@@ -215,25 +193,26 @@ function generateOverlayAndTimerFrames({
   const fontFamily = '"Chirp", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
 
   function roundedRectPath(c, x, y, w, h, r) {
+    const rr = Math.min(r, w / 2, h / 2);
     c.beginPath();
-    c.moveTo(x + r, y);
-    c.lineTo(x + w - r, y);
-    c.quadraticCurveTo(x + w, y, x + w, y + r);
-    c.lineTo(x + w, y + h - r);
-    c.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-    c.lineTo(x + r, y + h);
-    c.quadraticCurveTo(x, y + h, x, y + h - r);
-    c.lineTo(x, y + r);
-    c.quadraticCurveTo(x, y, x + r, y);
+    c.moveTo(x + rr, y);
+    c.lineTo(x + w - rr, y);
+    c.quadraticCurveTo(x + w, y, x + w, y + rr);
+    c.lineTo(x + w, y + h - rr);
+    c.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+    c.lineTo(x + rr, y + h);
+    c.quadraticCurveTo(x, y + h, x, y + h - rr);
+    c.lineTo(x, y + rr);
+    c.quadraticCurveTo(x, y, x + rr, y);
     c.closePath();
   }
 
-  const headerLeft = 126;
-  const headerRight = 936;
-  const textMaxWidth = 954 - headerLeft;
+  const headerLeft = 112;
+  const headerRight = 968;
+  const textMaxWidth = headerRight - headerLeft;
   const captionFontSize = 35;
 
-  ctx.font = \`400 \${captionFontSize}px \${fontFamily}\`;
+  ctx.font = \`700 \${captionFontSize}px \${fontFamily}\`;
   const paragraphs = tweetText ? tweetText.split(/\\r?\\n/) : [];
   let lines = [];
   for (const para of paragraphs) {
@@ -257,7 +236,7 @@ function generateOverlayAndTimerFrames({
     avatarSize, captionLineHeight, gapAvatarToText
   } = computeLayoutBounds({ srcWidth, srcHeight, lineCount: lines.length, W, H });
 
-  ctx.fillStyle = "#FCFCFC";
+  ctx.fillStyle = themeBgHex;
   ctx.fillRect(0, 0, W, H);
 
   const avX = headerLeft, avY = startY;
@@ -272,43 +251,43 @@ function generateOverlayAndTimerFrames({
   ctx.save();
   ctx.beginPath();
   ctx.arc(avX + avatarSize / 2, avY + avatarSize / 2, avatarSize / 2, 0, Math.PI * 2);
-  ctx.strokeStyle = "rgba(15, 20, 25, 0.05)";
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.10)";
   ctx.lineWidth = 1.5;
   ctx.stroke();
   ctx.restore();
 
   const nameX = avX + avatarSize + 19;
   ctx.textBaseline = "alphabetic";
-  ctx.fillStyle = "#0F1419";
-  ctx.font = \`700 30px \${fontFamily}\`;
+  ctx.fillStyle = "#FFFFFF";
+  ctx.font = \`700 30.5px \${fontFamily}\`;
   ctx.fillText("Kirvem Ya", nameX, avY + 39);
 
-  ctx.fillStyle = "#536471";
+  ctx.fillStyle = "#8899A6";
   ctx.font = \`400 28.5px \${fontFamily}\`;
-  ctx.fillText("@Kirvemya", nameX, avY + 70);
+  ctx.fillText("@Kirvemya", nameX, avY + 71);
 
-  const xcomBaselineY = avY + 52;
-  ctx.fillStyle = "#0F1419";
-  ctx.font = \`700 33.5px \${fontFamily}\`;
-  const dotComText = ".com";
-  const dotComWidth = ctx.measureText(dotComText).width;
-  const dotComX = headerRight - dotComWidth;
-  ctx.fillText(dotComText, dotComX, xcomBaselineY);
+  const btnLabel = "Takip et";
+  ctx.font = \`700 26px \${fontFamily}\`;
+  const btnTextW = ctx.measureText(btnLabel).width;
+  const btnH = 58;
+  const btnW = Math.round(btnTextW + 58);
+  const btnX = headerRight - btnW;
+  const btnY = Math.round(avY + avatarSize / 2 - btnH / 2);
 
-  const xVisualHeight = 31.5;
-  const xScale = xVisualHeight / 19.5;
-  const xLogoX = dotComX - 2.0 - 21.552 * xScale;
-  const xLogoY = xcomBaselineY - 21.75 * xScale;
-  const xPath = new Path2D("M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z");
   ctx.save();
-  ctx.translate(xLogoX, xLogoY);
-  ctx.scale(xScale, xScale);
+  roundedRectPath(ctx, btnX, btnY, btnW, btnH, btnH / 2);
+  ctx.fillStyle = "#FFFFFF";
+  ctx.fill();
   ctx.fillStyle = "#0F1419";
-  ctx.fill(xPath);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(btnLabel, btnX + btnW / 2, btnY + btnH / 2 + 1);
   ctx.restore();
 
-  ctx.fillStyle = "#0F1419";
-  ctx.font = \`400 \${captionFontSize}px \${fontFamily}\`;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "alphabetic";
+  ctx.fillStyle = "#FFFFFF";
+  ctx.font = \`700 \${captionFontSize}px \${fontFamily}\`;
   let textY = avY + avatarSize + gapAvatarToText + 32;
   for (const line of lines) {
     ctx.fillText(line, headerLeft, textY);
@@ -325,8 +304,8 @@ function generateOverlayAndTimerFrames({
 
   ctx.save();
   roundedRectPath(ctx, vidX, vidY, vidW, vidH, radius);
-  ctx.strokeStyle = "rgba(15, 20, 25, 0.09)";
-  ctx.lineWidth = 2;
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.08)";
+  ctx.lineWidth = 1.5;
   ctx.stroke();
   ctx.restore();
 
@@ -334,7 +313,7 @@ function generateOverlayAndTimerFrames({
   ctx.font = \`400 35px \${fontFamily}\`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.shadowColor = "rgba(0, 0, 0, 0.25)";
+  ctx.shadowColor = "rgba(0, 0, 0, 0.35)";
   ctx.shadowBlur = 4;
   ctx.fillStyle = "rgba(255, 255, 255, 0.45)";
   ctx.fillText("@kirvemya", vidX + vidW / 2, vidY + Math.round(vidH * 0.62));
@@ -415,6 +394,87 @@ function generateOverlayAndTimerFrames({
 </script>
 </body>
 </html>`;
+}
+
+export async function downloadBinary(url, destPath, fetchImpl = fetch) {
+  if (!url || typeof url !== "string") {
+    throw new Error("İndirilecek geçerli bir video URL'si bulunamadı.");
+  }
+  const res = await fetchImpl(url, {
+    headers: { "User-Agent": "Mozilla/5.0 (compatible; KirvemyaBot/1.0)" },
+  });
+  if (!res.ok) {
+    throw new Error(`Video indirilemedi (HTTP ${res.status})`);
+  }
+  const contentType = String(res.headers?.get?.("content-type") || "");
+  if (/text\/html/i.test(contentType)) {
+    throw new Error(
+      "Video yerine HTML giriş sayfası döndü; lütfen videoyu direkt Telegram'a ilet."
+    );
+  }
+  fs.mkdirSync(path.dirname(destPath), { recursive: true });
+  fs.writeFileSync(destPath, Buffer.from(await res.arrayBuffer()));
+  return destPath;
+}
+
+function probeVideo(videoPath) {
+  const out = execFileSync(
+    "ffprobe",
+    [
+      "-v",
+      "quiet",
+      "-print_format",
+      "json",
+      "-show_format",
+      "-show_streams",
+      videoPath,
+    ],
+    { encoding: "utf8" }
+  );
+  return parseProbeInfo(JSON.parse(out));
+}
+
+function generateOverlayAndTimerFrames({
+  browserPath,
+  tweetText,
+  srcWidth,
+  srcHeight,
+  durationSec,
+  workDir,
+}) {
+  const W = 1080;
+  const H = 1920;
+
+  const avatarBase64 = fs
+    .readFileSync(path.join(ASSETS_DIR, "avatar.png"))
+    .toString("base64");
+  const chirpRegularB64 = fs
+    .readFileSync(path.join(ASSETS_DIR, "Chirp-Regular.woff2"))
+    .toString("base64");
+  const chirpMediumB64 = fs
+    .readFileSync(path.join(ASSETS_DIR, "Chirp-Medium.woff2"))
+    .toString("base64");
+  const chirpBoldB64 = fs
+    .readFileSync(path.join(ASSETS_DIR, "Chirp-Bold.woff2"))
+    .toString("base64");
+
+  const totalCountdownStart = Math.max(1, Math.floor(durationSec));
+  const timerFrameCount = Math.ceil(durationSec) + 2;
+
+  const htmlPath = path.join(workDir, "overlay_render.html");
+  const html = buildOverlayHtml({
+    W,
+    H,
+    srcWidth,
+    srcHeight,
+    totalCountdownStart,
+    timerFrameCount,
+    tweetText,
+    avatarBase64,
+    chirpRegularB64,
+    chirpMediumB64,
+    chirpBoldB64,
+  });
 
   fs.writeFileSync(htmlPath, html, "utf8");
   const fileUrl = pathToFileURL(htmlPath).href;
@@ -509,10 +569,7 @@ export async function renderKirvemyaReel({
       workDir: activeWorkDir,
     });
 
-    const filterComplex =
-      `[0:v]scale=${layout.vidW}:${layout.vidH}:flags=lanczos,setsar=1,pad=1080:1920:${layout.vidX}:${layout.vidY}:color=#FCFCFC[bg];` +
-      `[bg][2:v]overlay=${layout.timerX}:${layout.timerY}:eof_action=repeat:format=auto[with_timer];` +
-      `[with_timer][1:v]overlay=0:0:format=auto,setsar=1,format=yuv420p[outv]`;
+    const filterComplex = buildVideoFilterComplex(layout);
 
     const args = [
       "-y",
@@ -535,7 +592,18 @@ export async function renderKirvemyaReel({
     ];
 
     if (probe.hasAudio) {
-      args.push("-map", "0:a:0", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k");
+      args.push(
+        "-map",
+        "0:a:0",
+        "-c:a",
+        "aac",
+        "-ar",
+        "48000",
+        "-ac",
+        "2",
+        "-b:a",
+        "192k"
+      );
     }
 
     fs.mkdirSync(path.dirname(outputMp4Path), { recursive: true });
