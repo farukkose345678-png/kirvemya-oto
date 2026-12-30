@@ -13,10 +13,11 @@ export async function publishReelToInstagram({
   pollIntervalMs = 5000,
   maxWaitMs = 150000,
 }) {
+  const safeCaption = String(caption || "").slice(0, 2200);
   const createParams = new URLSearchParams({
     media_type: "REELS",
     video_url: videoUrl,
-    caption,
+    caption: safeCaption,
     share_to_feed: "true",
     access_token: accessToken,
   });
@@ -40,7 +41,26 @@ export async function publishReelToInstagram({
     const statusRes = await fetchImpl(
       `${IG_API_BASE}/${containerId}?fields=status_code,status&access_token=${encodeURIComponent(accessToken)}`
     );
-    const statusData = await statusRes.json();
+
+    if (statusRes.status >= 500) {
+      if (Date.now() + pollIntervalMs > deadline) break;
+      await sleep(pollIntervalMs);
+      continue;
+    }
+
+    let statusData;
+    try {
+      statusData = await statusRes.json();
+    } catch {
+      throw new Error(`Instagram durum yanıtı okunamadı (HTTP ${statusRes.status})`);
+    }
+
+    if (statusRes.ok === false && statusRes.status >= 400 && statusRes.status < 500) {
+      throw new Error(
+        `Instagram durum sorgusu reddedildi (HTTP ${statusRes.status}): ${JSON.stringify(statusData)}`
+      );
+    }
+
     const code = statusData?.status_code;
     if (code === "FINISHED") {
       ready = true;
@@ -51,6 +71,7 @@ export async function publishReelToInstagram({
         `Instagram video işleme hatası (${code}): ${statusData?.status || "Bilinmeyen hata"}`
       );
     }
+    if (Date.now() + pollIntervalMs > deadline) break;
     await sleep(pollIntervalMs);
   }
 

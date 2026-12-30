@@ -1,6 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
 
+async function readTelegramError(res) {
+  try {
+    const txt = await res.text();
+    const parsed = JSON.parse(txt);
+    return parsed?.description || txt;
+  } catch {
+    return `HTTP ${res.status}`;
+  }
+}
+
 export async function pollOwnerUpdates({
   botToken,
   allowedChatId,
@@ -10,7 +20,8 @@ export async function pollOwnerUpdates({
   const url = `https://api.telegram.org/bot${botToken}/getUpdates?offset=${offset}&timeout=2`;
   const res = await fetchImpl(url);
   if (!res.ok) {
-    throw new Error(`Telegram getUpdates hatası (HTTP ${res.status})`);
+    const detail = await readTelegramError(res);
+    throw new Error(`Telegram getUpdates hatası: ${detail}`);
   }
   const data = await res.json();
   const updates = data?.result || [];
@@ -22,7 +33,7 @@ export async function pollOwnerUpdates({
     if (typeof upd.update_id === "number" && upd.update_id >= nextOffset) {
       nextOffset = upd.update_id + 1;
     }
-    const msg = upd.message || upd.edited_message;
+    const msg = upd.message;
     if (!msg || Number(msg.chat?.id) !== ownerId) {
       continue;
     }
@@ -44,6 +55,7 @@ export async function sendTelegramMessage({
   text,
   fetchImpl = fetch,
 }) {
+  const safeText = String(text || "").slice(0, 4096);
   const res = await fetchImpl(
     `https://api.telegram.org/bot${botToken}/sendMessage`,
     {
@@ -51,13 +63,14 @@ export async function sendTelegramMessage({
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         chat_id: chatId,
-        text,
+        text: safeText,
         disable_web_page_preview: true,
       }),
     }
   );
   if (!res.ok) {
-    throw new Error(`Telegram mesaj gönderilemedi (HTTP ${res.status})`);
+    const detail = await readTelegramError(res);
+    throw new Error(`Telegram mesaj gönderilemedi: ${detail}`);
   }
 }
 
@@ -68,11 +81,19 @@ export async function sendTelegramVideo({
   caption = "",
   fetchImpl = fetch,
 }) {
+  const stat = fs.statSync(mp4Path);
+  if (stat.size > 49 * 1024 * 1024) {
+    throw new Error("Video boyutu Telegram 50 MB bot limitini aşıyor.");
+  }
   const fileBuf = fs.readFileSync(mp4Path);
+  const safeCaption = String(caption || "").slice(0, 1024);
+
   const form = new FormData();
   form.append("chat_id", String(chatId));
-  if (caption) form.append("caption", caption);
+  if (safeCaption) form.append("caption", safeCaption);
   form.append("supports_streaming", "true");
+  form.append("width", "1080");
+  form.append("height", "1920");
   form.append(
     "video",
     new Blob([fileBuf], { type: "video/mp4" }),
@@ -87,6 +108,7 @@ export async function sendTelegramVideo({
     }
   );
   if (!res.ok) {
-    throw new Error(`Telegram video gönderilemedi (HTTP ${res.status})`);
+    const detail = await readTelegramError(res);
+    throw new Error(`Telegram video gönderilemedi: ${detail}`);
   }
 }

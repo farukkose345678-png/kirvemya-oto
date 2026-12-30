@@ -18,12 +18,15 @@ import {
   refreshInstagramToken,
 } from "./instagram.mjs";
 
+function hashFingerprint(secret) {
+  return crypto.createHash("sha256").update(String(secret)).digest("hex").slice(0, 16);
+}
+
 export function checkScheduledPostingSlot(
   now,
   postingHoursTR = [13, 18, 22],
   lastScheduledSlotKey = null
 ) {
-  // Turkey is permanently UTC+3
   const trTime = new Date(now.getTime() + 3 * 3600 * 1000);
   const yyyy = trTime.getUTCFullYear();
   const mm = String(trTime.getUTCMonth() + 1).padStart(2, "0");
@@ -86,8 +89,8 @@ export async function deleteEphemeralReleaseVideo({
       ],
       { env, stdio: "inherit" }
     );
-  } catch {
-    // Best-effort cleanup if release creation failed early
+  } catch (err) {
+    console.warn(`Geçici release silinirken uyarı (${tag}):`, err?.message || err);
   }
 }
 
@@ -120,23 +123,46 @@ export async function runCycle(config, deps = defaultDeps) {
   } = config;
 
   const state = await deps.loadState({ gistId, githubToken });
+
+  // Detect new or rotated IG_ACCESS_TOKEN secret and seed without immediate <24h refresh
+  if (igAccessToken) {
+    const fp = hashFingerprint(igAccessToken);
+    if (state.igSecretFingerprint !== fp) {
+      state.igSecretFingerprint = fp;
+      state.igAccessToken = igAccessToken;
+      state.igTokenRefreshedAt = now.toISOString();
+      state.igRefreshBackoffUntil = null;
+    }
+  }
+
   const activeIgToken = state.igAccessToken || igAccessToken || "";
 
-  // 1. Weekly Instagram token refresh (every >7 days if token exists)
+  // 1. Weekly Instagram token refresh (with 24h backoff on errors so Telegram is never spammed)
   if (activeIgToken) {
     const lastRefresh = state.igTokenRefreshedAt
       ? new Date(state.igTokenRefreshedAt).getTime()
       : 0;
-    if (now.getTime() - lastRefresh > 7 * 24 * 3600 * 1000) {
+    const backoffUntil = state.igRefreshBackoffUntil
+      ? new Date(state.igRefreshBackoffUntil).getTime()
+      : 0;
+
+    if (
+      now.getTime() - lastRefresh > 7 * 24 * 3600 * 1000 &&
+      now.getTime() >= backoffUntil
+    ) {
       try {
         const refreshed = await deps.refreshInstagramToken(activeIgToken);
         state.igAccessToken = refreshed.access_token;
         state.igTokenRefreshedAt = now.toISOString();
+        state.igRefreshBackoffUntil = null;
       } catch (err) {
+        state.igRefreshBackoffUntil = new Date(
+          now.getTime() + 24 * 3600 * 1000
+        ).toISOString();
         await deps.sendTelegramMessage({
           botToken,
           chatId: allowedChatId,
-          text: `⚠️ Instagram token yenileme uyarısı: ${err.message}`,
+          text: `⚠️ Instagram token yenileme uyarısı (24 saat sonra tekrar denenecek): ${err.message}`,
         });
       }
     }
@@ -243,14 +269,15 @@ export async function runCycle(config, deps = defaultDeps) {
     if (cmd.kind === "post") {
       const alreadyDone =
         state.postedIds.includes(cmd.tweetId) ||
-        state.queue.some((q) => q.tweetId === cmd.tweetId);
+        state.queue.some((q) => q.tweetId === cmd.tweetId) ||
+        immediateJobs.some((j) => j.tweetId === cmd.tweetId);
 
       if (alreadyDone && !cmd.force) {
         await deps.sendTelegramMessage({
           botToken,
           chatId: allowedChatId,
           text:
-            `⚠️ Bu video (${cmd.tweetId}) daha önce paylaşılmış veya zaten kuyrukta!\n` +
+            `⚠️ Bu video (${cmd.tweetId}) daha önce paylaşılmış veya zaten sırada!\n` +
             `Yine de paylaşmak istersen başına /zorla ekleyip tekrar gönder.`,
         });
         continue;
@@ -261,6 +288,7 @@ export async function runCycle(config, deps = defaultDeps) {
         tweetUrl: cmd.tweetUrl,
         customCaption: cmd.customCaption,
         addedAt: now.toISOString(),
+        retries: 0,
       };
 
       if (cmd.immediate) {
@@ -281,7 +309,6 @@ export async function runCycle(config, deps = defaultDeps) {
     }
   }
 
-  // Persist offset & queue updates right away before heavy video rendering
   await deps.saveState({ gistId, githubToken, state });
 
   // 3. Determine jobs to execute in this cycle
@@ -294,12 +321,20 @@ export async function runCycle(config, deps = defaultDeps) {
 
   if ((slotKey || forceDrainOne) && state.queue.length > 0 && jobsToRun.length === 0) {
     const nextJob = state.queue.shift();
+    nextJob.fromQueue = true;
     if (slotKey) state.lastScheduledSlotKey = slotKey;
     jobsToRun.push(nextJob);
   }
 
   // 4. Execute render & publish jobs
   for (const job of jobsToRun) {
+    const outPath = path.join(
+      os.tmpdir(),
+      `kirvemya_${job.tweetId}_${Date.now()}.mp4`
+    );
+    let igPublishedOk = false;
+    let igPermalink = null;
+
     try {
       const media = await deps.fetchTweetMedia(job.tweetId);
       const captionText =
@@ -307,10 +342,6 @@ export async function runCycle(config, deps = defaultDeps) {
           ? job.customCaption
           : media.text;
 
-      const outPath = path.join(
-        os.tmpdir(),
-        `kirvemya_${job.tweetId}_${Date.now()}.mp4`
-      );
       const rendered = await deps.renderKirvemyaReel({
         tweetId: job.tweetId,
         captionText,
@@ -319,7 +350,6 @@ export async function runCycle(config, deps = defaultDeps) {
       });
 
       const currentIgToken = state.igAccessToken || igAccessToken;
-      let igPermalink = null;
 
       if (currentIgToken && igUserId && githubRepo) {
         const tag = `temp-reel-${job.tweetId}-${crypto.randomBytes(3).toString("hex")}`;
@@ -336,7 +366,14 @@ export async function runCycle(config, deps = defaultDeps) {
             videoUrl: publicVideoUrl,
             caption: state.reelCaption || captionText,
           });
+          igPublishedOk = true;
           igPermalink = published.permalink || `Media ID: ${published.mediaId}`;
+
+          // Record postedIds IMMEDIATELY after IG publish so a later Telegram hiccup never double-posts on IG
+          if (!state.postedIds.includes(job.tweetId)) {
+            state.postedIds.push(job.tweetId);
+          }
+          await deps.saveState({ gistId, githubToken, state });
         } finally {
           await deps.deleteEphemeralReleaseVideo({
             githubRepo,
@@ -346,24 +383,27 @@ export async function runCycle(config, deps = defaultDeps) {
         }
       }
 
-      // Send ready video + confirmation to Telegram
       const tgCaption = igPermalink
         ? `🎬 Instagram Reels olarak paylaşıldı! ✅\n🔗 ${igPermalink}`
         : `🎬 @Kirvemya 1080p Reels videon hazır! ✅\n📝 "${captionText}"`;
 
-      await deps.sendTelegramVideo({
-        botToken,
-        chatId: allowedChatId,
-        mp4Path: rendered.outputMp4Path,
-        caption: tgCaption,
-      });
-
       try {
-        if (fs.existsSync(rendered.outputMp4Path)) {
-          fs.unlinkSync(rendered.outputMp4Path);
+        await deps.sendTelegramVideo({
+          botToken,
+          chatId: allowedChatId,
+          mp4Path: rendered.outputMp4Path,
+          caption: tgCaption,
+        });
+      } catch (tgVidErr) {
+        if (igPublishedOk) {
+          await deps.sendTelegramMessage({
+            botToken,
+            chatId: allowedChatId,
+            text: `${tgCaption}\n(Not: Video önizlemesi Telegram'a yüklenemedi: ${tgVidErr.message})`,
+          });
+        } else {
+          throw tgVidErr;
         }
-      } catch {
-        // ignore temp cleanup errors
       }
 
       if (!state.postedIds.includes(job.tweetId)) {
@@ -371,17 +411,28 @@ export async function runCycle(config, deps = defaultDeps) {
       }
       await deps.saveState({ gistId, githubToken, state });
     } catch (err) {
+      // Re-queue once if a scheduled queue job hit a transient download/API error before IG publish
+      if (job.fromQueue && !igPublishedOk && (job.retries || 0) < 1) {
+        state.queue.unshift({ ...job, retries: (job.retries || 0) + 1 });
+      }
       await deps.sendTelegramMessage({
         botToken,
         chatId: allowedChatId,
         text: `❌ Video hazırlama/paylaşma hatası (${job.tweetId}): ${err.message}`,
       });
       await deps.saveState({ gistId, githubToken, state });
+    } finally {
+      try {
+        if (fs.existsSync(outPath)) {
+          fs.unlinkSync(outPath);
+        }
+      } catch {
+        // ignore cleanup error
+      }
     }
   }
 }
 
-// CLI entrypoint for GitHub Actions
 const isMain =
   process.argv[1] &&
   path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
@@ -390,8 +441,10 @@ if (isMain) {
   const hoursRaw = process.env.POSTING_HOURS_TR || "13,18,22";
   const postingHoursTR = hoursRaw
     .split(",")
-    .map((s) => Number(s.trim()))
-    .filter((n) => !Number.isNaN(n));
+    .map((s) => s.trim())
+    .filter((s) => s !== "")
+    .map((s) => Number(s))
+    .filter((n) => Number.isInteger(n) && n >= 0 && n <= 23);
 
   runCycle({
     botToken: process.env.TELEGRAM_BOT_TOKEN,
@@ -401,7 +454,7 @@ if (isMain) {
     githubRepo: process.env.GITHUB_REPOSITORY || "",
     igUserId: process.env.IG_USER_ID || "",
     igAccessToken: process.env.IG_ACCESS_TOKEN || "",
-    postingHoursTR,
+    postingHoursTR: postingHoursTR.length > 0 ? postingHoursTR : [13, 18, 22],
     forceDrainOne: process.env.FORCE_DRAIN_ONE === "true",
   }).catch((err) => {
     console.error("Kritik döngü hatası:", err);

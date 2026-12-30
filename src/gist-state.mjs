@@ -7,7 +7,9 @@ export function defaultState() {
     postedIds: [],
     reelCaption: "Takip etmeyi unutmayın @kirvemya",
     igAccessToken: null,
+    igSecretFingerprint: null,
     igTokenRefreshedAt: null,
+    igRefreshBackoffUntil: null,
     lastScheduledSlotKey: null,
   };
 }
@@ -26,10 +28,19 @@ export async function loadState({ gistId, githubToken, fetchImpl = fetch }) {
   const data = await res.json();
   const raw = data?.files?.[STATE_FILENAME]?.content;
   if (!raw) return defaultState();
-  return { ...defaultState(), ...JSON.parse(raw) };
+  const parsed = JSON.parse(raw);
+  return { ...defaultState(), ...parsed };
 }
 
 export async function saveState({ gistId, githubToken, state, fetchImpl = fetch }) {
+  // Keep postedIds bounded to most recent 2,000 IDs so Gist stays compact
+  const boundedState = {
+    ...state,
+    postedIds: Array.isArray(state.postedIds)
+      ? state.postedIds.slice(-2000)
+      : [],
+  };
+
   const res = await fetchImpl(`https://api.github.com/gists/${gistId}`, {
     method: "PATCH",
     headers: {
@@ -41,7 +52,7 @@ export async function saveState({ gistId, githubToken, state, fetchImpl = fetch 
     body: JSON.stringify({
       files: {
         [STATE_FILENAME]: {
-          content: JSON.stringify(state, null, 2),
+          content: JSON.stringify(boundedState, null, 2),
         },
       },
     }),

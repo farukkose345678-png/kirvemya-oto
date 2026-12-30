@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ASSETS_DIR = path.resolve(__dirname, "..", "assets");
@@ -24,6 +24,99 @@ export function findBrowserBinary() {
     if (fs.existsSync(candidate)) return candidate;
   }
   throw new Error("Headless Chrome/Chromium tarayıcısı bulunamadı.");
+}
+
+export function escapeScriptJson(value) {
+  return JSON.stringify(value)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
+export function parseProbeInfo(info) {
+  const vStream = (info?.streams || []).find((s) => s.codec_type === "video");
+  const aStream = (info?.streams || []).find((s) => s.codec_type === "audio");
+  if (!vStream) throw new Error("Geçerli bir video akışı bulunamadı.");
+
+  const sDur = Number(vStream.duration);
+  const fDur = Number(info?.format?.duration);
+  const rawDuration = Number.isFinite(sDur) && sDur > 0
+    ? sDur
+    : Number.isFinite(fDur) && fDur > 0
+      ? fDur
+      : 10;
+
+  let width = Number(vStream.width);
+  let height = Number(vStream.height);
+
+  let rot = Number(vStream?.tags?.rotate || 0);
+  if (!rot && Array.isArray(vStream?.side_data_list)) {
+    const rotData = vStream.side_data_list.find((d) => d.rotation !== undefined);
+    if (rotData) rot = Number(rotData.rotation);
+  }
+  if (Math.abs(rot) % 180 === 90) {
+    [width, height] = [height, width];
+  }
+
+  return {
+    width,
+    height,
+    duration: Math.min(90, Math.max(1, rawDuration)),
+    hasAudio: Boolean(aStream),
+  };
+}
+
+export function computeLayoutBounds({
+  srcWidth,
+  srcHeight,
+  lineCount,
+  W = 1080,
+  H = 1920,
+}) {
+  const avatarSize = 90;
+  const captionLineHeight = 47;
+  const gapAvatarToText = lineCount > 0 ? 40 : 0;
+  const gapTextToVideo = 34;
+  const topMinMargin = 180;
+  const bottomMinMargin = 140;
+
+  const textBlockHeight = lineCount * captionLineHeight;
+  const headerPlusText = avatarSize + gapAvatarToText + textBlockHeight + gapTextToVideo;
+
+  const maxAvailableVidH = Math.max(320, H - topMinMargin - bottomMinMargin - headerPlusText);
+  const maxVidW = 884;
+  const maxVidH = Math.min(1080, maxAvailableVidH);
+  const aspect = srcWidth / srcHeight;
+
+  let vidW = maxVidW;
+  let vidH = Math.round(vidW / aspect);
+  if (vidH > maxVidH) {
+    vidH = maxVidH;
+    vidW = Math.round(vidH * aspect);
+  }
+  vidW = Math.max(2, Math.round(vidW / 2) * 2);
+  vidH = Math.max(2, Math.round(vidH / 2) * 2);
+
+  const totalBlockHeight = headerPlusText + vidH;
+  const opticalCenterY = Math.round(H * 0.485);
+  let startY = Math.round(opticalCenterY - totalBlockHeight / 2);
+  if (startY < topMinMargin) startY = topMinMargin;
+
+  const vidX = Math.round((W - vidW) / 2 / 2) * 2;
+  const vidY = Math.round((startY + headerPlusText) / 2) * 2;
+
+  return {
+    startY,
+    vidX,
+    vidY,
+    vidW,
+    vidH,
+    avatarSize,
+    captionLineHeight,
+    gapAvatarToText,
+    gapTextToVideo,
+  };
 }
 
 async function downloadBinary(url, destPath, fetchImpl = fetch) {
@@ -50,18 +143,7 @@ function probeVideo(videoPath) {
     ],
     { encoding: "utf8" }
   );
-  const info = JSON.parse(out);
-  const vStream = info.streams.find((s) => s.codec_type === "video");
-  const aStream = info.streams.find((s) => s.codec_type === "audio");
-  if (!vStream) throw new Error("Geçerli bir video akışı bulunamadı.");
-
-  const rawDuration = Number(vStream.duration || info.format?.duration || 0);
-  return {
-    width: Number(vStream.width),
-    height: Number(vStream.height),
-    duration: Math.min(90, Math.max(1, rawDuration)),
-    hasAudio: Boolean(aStream),
-  };
+  return parseProbeInfo(JSON.parse(out));
 }
 
 function generateOverlayAndTimerFrames({
@@ -74,18 +156,6 @@ function generateOverlayAndTimerFrames({
 }) {
   const W = 1080;
   const H = 1920;
-  const maxVidW = 884;
-  const maxVidH = 1080;
-  const aspect = srcWidth / srcHeight;
-
-  let vidW = maxVidW;
-  let vidH = Math.round(vidW / aspect);
-  if (vidH > maxVidH) {
-    vidH = maxVidH;
-    vidW = Math.round(vidH * aspect);
-  }
-  vidW = Math.round(vidW / 2) * 2;
-  vidH = Math.round(vidH / 2) * 2;
 
   const avatarBase64 = fs.readFileSync(path.join(ASSETS_DIR, "avatar.png")).toString("base64");
   const chirpRegularB64 = fs.readFileSync(path.join(ASSETS_DIR, "Chirp-Regular.woff2")).toString("base64");
@@ -112,10 +182,12 @@ function generateOverlayAndTimerFrames({
 <pre id="result"></pre>
 <script>
 (async () => {
-  const W = ${W}, H = ${H}, vidW = ${vidW}, vidH = ${vidH};
+  const W = ${W}, H = ${H};
+  const srcWidth = ${Number(srcWidth)}, srcHeight = ${Number(srcHeight)};
   const totalCountdownStart = ${totalCountdownStart}, timerFrameCount = ${timerFrameCount};
-  const tweetText = ${JSON.stringify(tweetText)};
-  const avatarSrc = ${JSON.stringify(`data:image/png;base64,${avatarBase64}`)};
+  const tweetText = ${escapeScriptJson(tweetText)};
+  const avatarSrc = ${escapeScriptJson(`data:image/png;base64,${avatarBase64}`)};
+  const computeLayoutBounds = ${computeLayoutBounds.toString()};
 
   await Promise.all([
     document.fonts.load('400 35px "Chirp"'),
@@ -149,14 +221,12 @@ function generateOverlayAndTimerFrames({
 
   const headerLeft = 126;
   const headerRight = 936;
-  const avatarSize = 90;
   const textMaxWidth = 954 - headerLeft;
   const captionFontSize = 35;
-  const captionLineHeight = 47;
 
   ctx.font = \`400 \${captionFontSize}px \${fontFamily}\`;
   const paragraphs = tweetText ? tweetText.split(/\\r?\\n/) : [];
-  const lines = [];
+  let lines = [];
   for (const para of paragraphs) {
     const words = para.split(/\\s+/).filter(Boolean);
     if (words.length === 0) { lines.push(""); continue; }
@@ -168,14 +238,15 @@ function generateOverlayAndTimerFrames({
     }
     lines.push(current);
   }
+  if (lines.length > 10) {
+    lines = lines.slice(0, 10);
+    lines[9] = lines[9].replace(/\\s*\\S*$/, "") + "…";
+  }
 
-  const gapAvatarToText = lines.length > 0 ? 40 : 0;
-  const textBlockHeight = lines.length * captionLineHeight;
-  const gapTextToVideo = 34;
-  const totalBlockHeight = avatarSize + gapAvatarToText + textBlockHeight + gapTextToVideo + vidH;
-  const opticalCenterY = Math.round(H * 0.485);
-  let startY = Math.round(opticalCenterY - totalBlockHeight / 2);
-  if (startY < 210) startY = 210;
+  const {
+    startY, vidX, vidY, vidW, vidH,
+    avatarSize, captionLineHeight, gapAvatarToText
+  } = computeLayoutBounds({ srcWidth, srcHeight, lineCount: lines.length, W, H });
 
   ctx.fillStyle = "#FCFCFC";
   ctx.fillRect(0, 0, W, H);
@@ -235,10 +306,7 @@ function generateOverlayAndTimerFrames({
     textY += captionLineHeight;
   }
 
-  const vidX = Math.round((W - vidW) / 2 / 2) * 2;
-  const vidY = Math.round((avY + avatarSize + gapAvatarToText + textBlockHeight + gapTextToVideo) / 2) * 2;
   const radius = 32;
-
   ctx.save();
   ctx.globalCompositeOperation = "destination-out";
   roundedRectPath(ctx, vidX, vidY, vidW, vidH, radius);
@@ -340,10 +408,18 @@ function generateOverlayAndTimerFrames({
 </html>`;
 
   fs.writeFileSync(htmlPath, html, "utf8");
-  const normalizedPath = htmlPath.replace(/\\/g, "/");
-  const fileUrl = normalizedPath.startsWith("/")
-    ? `file://${normalizedPath}`
-    : `file:///${normalizedPath}`;
+  const fileUrl = pathToFileURL(htmlPath).href;
+
+  // Scrub sensitive env vars before launching headless Chrome
+  const safeEnv = {
+    PATH: process.env.PATH,
+    HOME: process.env.HOME,
+    USERPROFILE: process.env.USERPROFILE,
+    LOCALAPPDATA: process.env.LOCALAPPDATA,
+    TEMP: process.env.TEMP,
+    TMP: process.env.TMP,
+    SYSTEMROOT: process.env.SYSTEMROOT,
+  };
 
   const domOut = execFileSync(
     browserPath,
@@ -353,12 +429,11 @@ function generateOverlayAndTimerFrames({
       "--disable-gpu",
       "--no-sandbox",
       "--disable-dev-shm-usage",
-      "--allow-file-access-from-files",
       "--virtual-time-budget=3000",
       "--dump-dom",
       fileUrl,
     ],
-    { encoding: "utf8", maxBuffer: 80 * 1024 * 1024 }
+    { encoding: "utf8", maxBuffer: 80 * 1024 * 1024, env: safeEnv }
   );
 
   const match = domOut.match(/<pre id="result">([\s\S]*?)<\/pre>/);
@@ -396,79 +471,89 @@ export async function renderKirvemyaReel({
   captionText,
   videoUrl,
   outputMp4Path,
-  workDir = fs.mkdtempSync(path.join(os.tmpdir(), `kirvemya-${tweetId}-`)),
+  workDir = null,
   fetchImpl = fetch,
 }) {
-  fs.mkdirSync(workDir, { recursive: true });
-  const rawVideoPath = path.join(workDir, `raw_${tweetId}.mp4`);
-  await downloadBinary(videoUrl, rawVideoPath, fetchImpl);
+  const ownsWorkDir = !workDir;
+  const activeWorkDir =
+    workDir || fs.mkdtempSync(path.join(os.tmpdir(), `kirvemya-${tweetId}-`));
+  fs.mkdirSync(activeWorkDir, { recursive: true });
 
-  const probe = probeVideo(rawVideoPath);
-  const browserPath = findBrowserBinary();
-  const layout = generateOverlayAndTimerFrames({
-    browserPath,
-    tweetText: captionText,
-    srcWidth: probe.width,
-    srcHeight: probe.height,
-    durationSec: probe.duration,
-    workDir,
-  });
+  try {
+    const rawVideoPath = path.join(activeWorkDir, `raw_${tweetId}.mp4`);
+    await downloadBinary(videoUrl, rawVideoPath, fetchImpl);
 
-  const filterComplex =
-    `[0:v]scale=${layout.vidW}:${layout.vidH}:flags=lanczos,setsar=1,pad=1080:1920:${layout.vidX}:${layout.vidY}:color=#FCFCFC[bg];` +
-    `[bg][2:v]overlay=${layout.timerX}:${layout.timerY}:eof_action=repeat:format=auto[with_timer];` +
-    `[with_timer][1:v]overlay=0:0:format=auto,setsar=1,format=yuv420p[outv]`;
+    const probe = probeVideo(rawVideoPath);
+    const browserPath = findBrowserBinary();
+    const layout = generateOverlayAndTimerFrames({
+      browserPath,
+      tweetText: captionText,
+      srcWidth: probe.width,
+      srcHeight: probe.height,
+      durationSec: probe.duration,
+      workDir: activeWorkDir,
+    });
 
-  const args = [
-    "-y",
-    "-loglevel",
-    "error",
-    "-t",
-    "90",
-    "-i",
-    rawVideoPath,
-    "-i",
-    layout.overlayPngPath,
-    "-framerate",
-    "1",
-    "-i",
-    layout.timerPattern,
-    "-filter_complex",
-    filterComplex,
-    "-map",
-    "[outv]",
-  ];
+    const filterComplex =
+      `[0:v]scale=${layout.vidW}:${layout.vidH}:flags=lanczos,setsar=1,pad=1080:1920:${layout.vidX}:${layout.vidY}:color=#FCFCFC[bg];` +
+      `[bg][2:v]overlay=${layout.timerX}:${layout.timerY}:eof_action=repeat:format=auto[with_timer];` +
+      `[with_timer][1:v]overlay=0:0:format=auto,setsar=1,format=yuv420p[outv]`;
 
-  if (probe.hasAudio) {
-    args.push("-map", "0:a:0", "-c:a", "aac", "-b:a", "192k");
+    const args = [
+      "-y",
+      "-loglevel",
+      "error",
+      "-t",
+      "90",
+      "-i",
+      rawVideoPath,
+      "-i",
+      layout.overlayPngPath,
+      "-framerate",
+      "1",
+      "-i",
+      layout.timerPattern,
+      "-filter_complex",
+      filterComplex,
+      "-map",
+      "[outv]",
+    ];
+
+    if (probe.hasAudio) {
+      args.push("-map", "0:a:0", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k");
+    }
+
+    fs.mkdirSync(path.dirname(outputMp4Path), { recursive: true });
+    args.push(
+      "-r",
+      "30",
+      "-c:v",
+      "libx264",
+      "-preset",
+      "medium",
+      "-crf",
+      "20",
+      "-maxrate",
+      "2000k",
+      "-bufsize",
+      "4000k",
+      "-movflags",
+      "+faststart",
+      "-shortest",
+      outputMp4Path
+    );
+
+    execFileSync("ffmpeg", args, { stdio: "inherit" });
+    const stat = fs.statSync(outputMp4Path);
+
+    return {
+      outputMp4Path,
+      durationSec: probe.duration,
+      sizeBytes: stat.size,
+    };
+  } finally {
+    if (ownsWorkDir) {
+      fs.rmSync(activeWorkDir, { recursive: true, force: true });
+    }
   }
-
-  fs.mkdirSync(path.dirname(outputMp4Path), { recursive: true });
-  args.push(
-    "-r",
-    "30",
-    "-c:v",
-    "libx264",
-    "-preset",
-    "medium",
-    "-crf",
-    "20",
-    "-maxrate",
-    "2000k",
-    "-bufsize",
-    "4000k",
-    "-movflags",
-    "+faststart",
-    "-shortest",
-    outputMp4Path
-  );
-
-  execFileSync("ffmpeg", args, { stdio: "inherit" });
-  const stat = fs.statSync(outputMp4Path);
-
-  return {
-    outputMp4Path,
-    durationSec: probe.duration,
-    sizeBytes: stat.size,
-  };
 }
