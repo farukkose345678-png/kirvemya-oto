@@ -1,0 +1,175 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+
+const MAX_INLINE_VIDEO_BYTES = 18 * 1024 * 1024;
+
+const KIRVEMYA_PROMPT = `Sen @kirvemya adlı çok popüler bir Türk X (Twitter) ve Instagram mizah sayfasının editörüsün.
+Ekteki videonun hem görüntüsünü izle hem de içindeki Türkçe konuşmaları, ses tonunu, ortamı ve ince espriyi dinle.
+
+Görevin: Bu videonun üstüne X (Twitter) şablonunda yazılacak, tam @kirvemya üslubunda 3 FARKLI tweet başlığı önerisi üretmek.
+
+@kirvemya'nın gerçek eski paylaşımlarından üslup örnekleri:
+- "2027ye girerken bizim heyecan seviyesi ektedir"
+- "Sigarasını bile bırakmadan eşini kurtarmıs.. saygı duyduk kral 🫡"
+- "Şoföre müsait bir yerde diyemediğim için diyar diyar gezerken"
+- "Konu zorbalamak olunca bizim arsızlık"
+- "sokak röportajında sorulan sorulara çok ters köşe cevaplar veren dayı"
+- "Her avmye gidişte yapılan mediamarkt/teknosa turu"
+- "ilk sahsi kredi kartıyla tanısma"
+
+Kesin kurallar:
+1. Asla yapay zeka gibi resmi, edebi veya reklamcı dili kullanma. Tam doğal Türk X/Twitter sokak mizahı olsun.
+2. ASLA hashtag (#keşfet, #fyp vb.) kullanma.
+3. Her seçenek tek cümlelik (en fazla 12-14 kelime), vurucu ve birbirinden farklı açılardan olsun (1. durum/POV tespiti, 2. videodaki olaya doğal tepki, 3. absürt tek satırlık özet).
+4. Yanıt olarak SADECE 3 elemanlı geçerli bir JSON string dizisi döndür: ["seçenek 1", "seçenek 2", "seçenek 3"]`;
+
+function cleanGeneratedCaption(raw) {
+  return String(raw || "")
+    .replace(/#[\p{L}\p{N}_]+/gu, "")
+    .replace(/^["'“”‘’\s\d.)\-]+/, "")
+    .replace(/["'“”‘’\s]+$/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function parseThreeOptions(rawText) {
+  let cleaned = String(rawText || "").trim();
+  cleaned = cleaned.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+
+  let items = [];
+  try {
+    const parsed = JSON.parse(cleaned);
+    if (Array.isArray(parsed)) {
+      items = parsed;
+    } else if (Array.isArray(parsed?.captions)) {
+      items = parsed.captions;
+    }
+  } catch {
+    const bracketMatch = cleaned.match(/\[[\s\S]*\]/);
+    if (bracketMatch) {
+      try {
+        const parsed = JSON.parse(bracketMatch[0]);
+        if (Array.isArray(parsed)) items = parsed;
+      } catch {
+        // fallback to line split below
+      }
+    }
+    if (items.length === 0) {
+      items = cleaned.split(/\r?\n/).filter(Boolean);
+    }
+  }
+
+  const normalized = items.map(cleanGeneratedCaption).filter(Boolean);
+  if (normalized.length === 0) {
+    throw new Error("Gemini geçerli başlık önerisi üretemedi.");
+  }
+  while (normalized.length < 3) {
+    normalized.push(normalized[0]);
+  }
+  return normalized.slice(0, 3);
+}
+
+function prepareInlineVideoBuffer(mp4Path) {
+  const stat = fs.statSync(mp4Path);
+  if (stat.size <= MAX_INLINE_VIDEO_BYTES) {
+    return fs.readFileSync(mp4Path);
+  }
+
+  const shrunkPath = path.join(
+    os.tmpdir(),
+    `kirvemya_gemini_shrunk_${Date.now()}.mp4`
+  );
+  try {
+    execFileSync(
+      "ffmpeg",
+      [
+        "-y",
+        "-loglevel",
+        "error",
+        "-t",
+        "60",
+        "-i",
+        mp4Path,
+        "-vf",
+        "scale=480:-2",
+        "-r",
+        "10",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-crf",
+        "32",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "64k",
+        "-ac",
+        "1",
+        shrunkPath,
+      ],
+      { stdio: "inherit" }
+    );
+    return fs.readFileSync(shrunkPath);
+  } finally {
+    if (fs.existsSync(shrunkPath)) {
+      fs.unlinkSync(shrunkPath);
+    }
+  }
+}
+
+export async function generateKirvemyaCaptions({
+  mp4Path,
+  apiKey,
+  fetchImpl = fetch,
+}) {
+  if (!apiKey) {
+    throw new Error("GEMINI_API_KEY tanımlı değil.");
+  }
+
+  const videoBuf = prepareInlineVideoBuffer(mp4Path);
+  const b64Video = videoBuf.toString("base64");
+
+  const url =
+    `https://generativelanguage.googleapis.com/v1beta/models/` +
+    `gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  const res = await fetchImpl(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      contents: [
+        {
+          parts: [
+            {
+              inline_data: {
+                mime_type: "video/mp4",
+                data: b64Video,
+              },
+            },
+            { text: KIRVEMYA_PROMPT },
+          ],
+        },
+      ],
+      generationConfig: {
+        responseMimeType: "application/json",
+        temperature: 0.85,
+      },
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => `HTTP ${res.status}`);
+    throw new Error(`Gemini API hatası (HTTP ${res.status}): ${errText.slice(0, 300)}`);
+  }
+
+  const data = await res.json();
+  const rawText =
+    data?.candidates?.[0]?.content?.parts
+      ?.map((p) => p.text || "")
+      .join("\n") || "";
+
+  return parseThreeOptions(rawText);
+}

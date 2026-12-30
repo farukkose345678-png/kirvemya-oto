@@ -119,14 +119,16 @@ export function computeLayoutBounds({
   };
 }
 
-async function downloadBinary(url, destPath, fetchImpl = fetch) {
+export async function downloadBinary(url, destPath, fetchImpl = fetch) {
   const res = await fetchImpl(url, {
     headers: { "User-Agent": "Mozilla/5.0 (compatible; KirvemyaBot/1.0)" },
   });
   if (!res.ok) {
     throw new Error(`Video indirilemedi (HTTP ${res.status})`);
   }
+  fs.mkdirSync(path.dirname(destPath), { recursive: true });
   fs.writeFileSync(destPath, Buffer.from(await res.arrayBuffer()));
+  return destPath;
 }
 
 function probeVideo(videoPath) {
@@ -469,7 +471,8 @@ function generateOverlayAndTimerFrames({
 export async function renderKirvemyaReel({
   tweetId,
   captionText,
-  videoUrl,
+  videoUrl = null,
+  videoPath = null,
   outputMp4Path,
   workDir = null,
   fetchImpl = fetch,
@@ -480,8 +483,13 @@ export async function renderKirvemyaReel({
   fs.mkdirSync(activeWorkDir, { recursive: true });
 
   try {
-    const rawVideoPath = path.join(activeWorkDir, `raw_${tweetId}.mp4`);
-    await downloadBinary(videoUrl, rawVideoPath, fetchImpl);
+    const rawVideoPath =
+      videoPath && fs.existsSync(videoPath)
+        ? videoPath
+        : path.join(activeWorkDir, `raw_${tweetId}.mp4`);
+    if (!videoPath || !fs.existsSync(videoPath)) {
+      await downloadBinary(videoUrl, rawVideoPath, fetchImpl);
+    }
 
     const probe = probeVideo(rawVideoPath);
     const browserPath = findBrowserBinary();

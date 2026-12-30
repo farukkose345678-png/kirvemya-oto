@@ -11,6 +11,62 @@ async function readTelegramError(res) {
   }
 }
 
+export function parseTelegramUpdateObject(upd, ownerId) {
+  const numOwner = Number(ownerId);
+  const updateId = typeof upd?.update_id === "number" ? upd.update_id : 0;
+
+  if (upd?.callback_query) {
+    const cb = upd.callback_query;
+    const fromOk = Number(cb.from?.id) === numOwner;
+    const chatOk = !cb.message?.chat?.id || Number(cb.message.chat.id) === numOwner;
+    if (fromOk && chatOk && cb.data) {
+      return {
+        updateId,
+        message: null,
+        callback: {
+          callbackQueryId: String(cb.id),
+          messageId: Number(cb.message?.message_id || 0),
+          chatId: Number(cb.message?.chat?.id || numOwner),
+          data: String(cb.data),
+        },
+      };
+    }
+    return { updateId, message: null, callback: null };
+  }
+
+  const msg = upd?.message;
+  if (!msg || Number(msg.chat?.id) !== numOwner) {
+    return { updateId, message: null, callback: null };
+  }
+
+  const text = (msg.text || msg.caption || "").trim();
+  const vidObj =
+    msg.video ||
+    (msg.document?.mime_type?.startsWith("video/") ? msg.document : null);
+
+  if (!text && !vidObj?.file_id) {
+    return { updateId, message: null, callback: null };
+  }
+
+  const parsedMsg = {
+    chatId: msg.chat.id,
+    text,
+    date: msg.date || 0,
+  };
+  if (msg.message_id !== undefined) {
+    parsedMsg.messageId = msg.message_id;
+  }
+  if (msg.reply_to_message?.message_id) {
+    parsedMsg.replyToMessageId = msg.reply_to_message.message_id;
+  }
+  if (vidObj?.file_id) {
+    parsedMsg.telegramVideoFileId = vidObj.file_id;
+    parsedMsg.telegramFileUniqueId = vidObj.file_unique_id || vidObj.file_id;
+  }
+
+  return { updateId, message: parsedMsg, callback: null };
+}
+
 export async function pollOwnerUpdates({
   botToken,
   allowedChatId,
@@ -19,6 +75,10 @@ export async function pollOwnerUpdates({
 }) {
   const url = `https://api.telegram.org/bot${botToken}/getUpdates?offset=${offset}&timeout=2`;
   const res = await fetchImpl(url);
+  if (res.status === 409) {
+    // Active Telegram webhook handles instant updates via Gist inbox
+    return { nextOffset: offset, messages: [], callbacks: [] };
+  }
   if (!res.ok) {
     const detail = await readTelegramError(res);
     throw new Error(`Telegram getUpdates hatası: ${detail}`);
@@ -27,51 +87,57 @@ export async function pollOwnerUpdates({
   const updates = data?.result || [];
   let nextOffset = offset;
   const messages = [];
-  const ownerId = Number(allowedChatId);
+  const callbacks = [];
 
   for (const upd of updates) {
     if (typeof upd.update_id === "number" && upd.update_id >= nextOffset) {
       nextOffset = upd.update_id + 1;
     }
-    const msg = upd.message;
-    if (!msg || Number(msg.chat?.id) !== ownerId) {
-      continue;
-    }
-    const text = (msg.text || msg.caption || "").trim();
-    if (!text) continue;
-    messages.push({
-      chatId: msg.chat.id,
-      text,
-      date: msg.date || 0,
-    });
+    const parsed = parseTelegramUpdateObject(upd, allowedChatId);
+    if (parsed.message) messages.push(parsed.message);
+    if (parsed.callback) callbacks.push(parsed.callback);
   }
 
-  return { nextOffset, messages };
+  return { nextOffset, messages, callbacks };
 }
 
 export async function sendTelegramMessage({
   botToken,
   chatId,
   text,
+  replyMarkup = null,
   fetchImpl = fetch,
 }) {
   const safeText = String(text || "").slice(0, 4096);
+  const payload = {
+    chat_id: chatId,
+    text: safeText,
+    disable_web_page_preview: true,
+  };
+  if (replyMarkup) {
+    payload.reply_markup = replyMarkup;
+  }
   const res = await fetchImpl(
     `https://api.telegram.org/bot${botToken}/sendMessage`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        chat_id: chatId,
-        text: safeText,
-        disable_web_page_preview: true,
-      }),
+      body: JSON.stringify(payload),
     }
   );
   if (!res.ok) {
     const detail = await readTelegramError(res);
     throw new Error(`Telegram mesaj gönderilemedi: ${detail}`);
   }
+  let data = null;
+  try {
+    data = await res.json();
+  } catch {
+    data = null;
+  }
+  return {
+    messageId: data?.result?.message_id ?? null,
+  };
 }
 
 export async function sendTelegramVideo({
@@ -79,6 +145,7 @@ export async function sendTelegramVideo({
   chatId,
   mp4Path,
   caption = "",
+  replyMarkup = null,
   fetchImpl = fetch,
 }) {
   const stat = fs.statSync(mp4Path);
@@ -91,6 +158,9 @@ export async function sendTelegramVideo({
   const form = new FormData();
   form.append("chat_id", String(chatId));
   if (safeCaption) form.append("caption", safeCaption);
+  if (replyMarkup) {
+    form.append("reply_markup", JSON.stringify(replyMarkup));
+  }
   form.append("supports_streaming", "true");
   form.append("width", "1080");
   form.append("height", "1920");
@@ -111,4 +181,68 @@ export async function sendTelegramVideo({
     const detail = await readTelegramError(res);
     throw new Error(`Telegram video gönderilemedi: ${detail}`);
   }
+  let data = null;
+  try {
+    data = await res.json();
+  } catch {
+    data = null;
+  }
+  return {
+    messageId: data?.result?.message_id ?? null,
+    videoFileId: data?.result?.video?.file_id ?? null,
+  };
+}
+
+export async function answerTelegramCallbackQuery({
+  botToken,
+  callbackQueryId,
+  text = "",
+  fetchImpl = fetch,
+}) {
+  const res = await fetchImpl(
+    `https://api.telegram.org/bot${botToken}/answerCallbackQuery`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        callback_query_id: callbackQueryId,
+        text: String(text || "").slice(0, 190),
+      }),
+    }
+  );
+  if (!res.ok) {
+    const detail = await readTelegramError(res);
+    throw new Error(`Telegram callback yanıtlanamadı: ${detail}`);
+  }
+}
+
+export async function downloadTelegramFile({
+  botToken,
+  fileId,
+  destPath,
+  fetchImpl = fetch,
+}) {
+  const metaRes = await fetchImpl(
+    `https://api.telegram.org/bot${botToken}/getFile?file_id=${encodeURIComponent(fileId)}`
+  );
+  if (!metaRes.ok) {
+    const detail = await readTelegramError(metaRes);
+    throw new Error(`Telegram getFile hatası: ${detail}`);
+  }
+  const metaData = await metaRes.json();
+  const filePath = metaData?.result?.file_path;
+  if (!filePath) {
+    throw new Error("Telegram dosya yolu alınamadı (video 20 MB bot indirme sınırını aşıyor olabilir).");
+  }
+
+  const dlRes = await fetchImpl(
+    `https://api.telegram.org/file/bot${botToken}/${filePath}`
+  );
+  if (!dlRes.ok) {
+    throw new Error(`Telegram video dosyası indirilemedi (HTTP ${dlRes.status})`);
+  }
+  const buf = Buffer.from(await dlRes.arrayBuffer());
+  fs.mkdirSync(path.dirname(destPath), { recursive: true });
+  fs.writeFileSync(destPath, buf);
+  return destPath;
 }

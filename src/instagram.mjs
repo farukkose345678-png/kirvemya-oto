@@ -1,3 +1,5 @@
+import { sanitizeIgUsername } from "./ig-source.mjs";
+
 const IG_GRAPH_BASE = "https://graph.instagram.com/v21.0";
 const FB_GRAPH_BASE = "https://graph.facebook.com/v21.0";
 
@@ -9,6 +11,17 @@ function resolveGraphApiBase(accessToken) {
   return isUnifiedFacebookToken(accessToken) ? FB_GRAPH_BASE : IG_GRAPH_BASE;
 }
 
+export function buildInstagramReelCaption(captionText, tagUsername = null) {
+  const base = String(captionText || "").trim();
+  const cleanTag = sanitizeIgUsername(tagUsername);
+  if (!cleanTag) return base;
+  const escaped = cleanTag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (new RegExp(`@${escaped}(?![A-Za-z0-9._])`, "i").test(base)) {
+    return base;
+  }
+  return base ? `${base}\n\n@${cleanTag}` : `@${cleanTag}`;
+}
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -18,26 +31,49 @@ export async function publishReelToInstagram({
   accessToken,
   videoUrl,
   caption = "",
+  tagUsername = null,
   fetchImpl = fetch,
   pollIntervalMs = 5000,
   maxWaitMs = 150000,
 }) {
   const apiBase = resolveGraphApiBase(accessToken);
   const safeCaption = String(caption || "").slice(0, 2200);
-  const createParams = new URLSearchParams({
-    media_type: "REELS",
-    video_url: videoUrl,
-    caption: safeCaption,
-    share_to_feed: "true",
-    access_token: accessToken,
-  });
+  const cleanTag = sanitizeIgUsername(tagUsername);
 
-  const createRes = await fetchImpl(`${apiBase}/${igUserId}/media`, {
+  const buildCreateParams = (includeUserTags) => {
+    const p = new URLSearchParams({
+      media_type: "REELS",
+      video_url: videoUrl,
+      caption: safeCaption,
+      share_to_feed: "true",
+      access_token: accessToken,
+    });
+    if (includeUserTags && cleanTag) {
+      p.set(
+        "user_tags",
+        JSON.stringify([{ username: cleanTag, x: 0.5, y: 0.5 }])
+      );
+    }
+    return p;
+  };
+
+  let createRes = await fetchImpl(`${apiBase}/${igUserId}/media`, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: createParams.toString(),
+    body: buildCreateParams(Boolean(cleanTag)).toString(),
   });
-  const createData = await createRes.json();
+  let createData = await createRes.json();
+
+  // Fallback without user_tags if target influencer blocks photo/video tagging in privacy settings
+  if ((!createRes.ok || !createData?.id) && cleanTag) {
+    createRes = await fetchImpl(`${apiBase}/${igUserId}/media`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: buildCreateParams(false).toString(),
+    });
+    createData = await createRes.json();
+  }
+
   if (!createRes.ok || !createData?.id) {
     throw new Error(
       `Instagram container oluşturulamadı: ${JSON.stringify(createData)}`
