@@ -1,0 +1,110 @@
+const IG_API_BASE = "https://graph.instagram.com/v21.0";
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export async function publishReelToInstagram({
+  igUserId,
+  accessToken,
+  videoUrl,
+  caption = "",
+  fetchImpl = fetch,
+  pollIntervalMs = 5000,
+  maxWaitMs = 150000,
+}) {
+  const createParams = new URLSearchParams({
+    media_type: "REELS",
+    video_url: videoUrl,
+    caption,
+    share_to_feed: "true",
+    access_token: accessToken,
+  });
+
+  const createRes = await fetchImpl(`${IG_API_BASE}/${igUserId}/media`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: createParams.toString(),
+  });
+  const createData = await createRes.json();
+  if (!createRes.ok || !createData?.id) {
+    throw new Error(
+      `Instagram container oluşturulamadı: ${JSON.stringify(createData)}`
+    );
+  }
+  const containerId = createData.id;
+
+  const deadline = Date.now() + maxWaitMs;
+  let ready = false;
+  while (Date.now() <= deadline) {
+    const statusRes = await fetchImpl(
+      `${IG_API_BASE}/${containerId}?fields=status_code,status&access_token=${encodeURIComponent(accessToken)}`
+    );
+    const statusData = await statusRes.json();
+    const code = statusData?.status_code;
+    if (code === "FINISHED") {
+      ready = true;
+      break;
+    }
+    if (code === "ERROR" || code === "EXPIRED") {
+      throw new Error(
+        `Instagram video işleme hatası (${code}): ${statusData?.status || "Bilinmeyen hata"}`
+      );
+    }
+    await sleep(pollIntervalMs);
+  }
+
+  if (!ready) {
+    throw new Error("Instagram video işleme süresi zaman aşımına uğradı.");
+  }
+
+  const pubParams = new URLSearchParams({
+    creation_id: containerId,
+    access_token: accessToken,
+  });
+  const pubRes = await fetchImpl(`${IG_API_BASE}/${igUserId}/media_publish`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: pubParams.toString(),
+  });
+  const pubData = await pubRes.json();
+  if (!pubRes.ok || !pubData?.id) {
+    throw new Error(
+      `Instagram Reels yayınlanamadı: ${JSON.stringify(pubData)}`
+    );
+  }
+
+  let permalink = null;
+  try {
+    const linkRes = await fetchImpl(
+      `${IG_API_BASE}/${pubData.id}?fields=permalink&access_token=${encodeURIComponent(accessToken)}`
+    );
+    if (linkRes.ok) {
+      const linkData = await linkRes.json();
+      permalink = linkData?.permalink || null;
+    }
+  } catch {
+    permalink = null;
+  }
+
+  return {
+    containerId,
+    mediaId: pubData.id,
+    permalink,
+  };
+}
+
+export async function refreshInstagramToken(accessToken, fetchImpl = fetch) {
+  const url =
+    `https://graph.instagram.com/refresh_access_token?grant_type=ig_refresh_token` +
+    `&access_token=${encodeURIComponent(accessToken)}`;
+  const res = await fetchImpl(url);
+  const data = await res.json();
+  if (!res.ok || !data?.access_token) {
+    throw new Error(`Instagram token yenilenemedi: ${JSON.stringify(data)}`);
+  }
+  return {
+    access_token: data.access_token,
+    expires_in: Number(data.expires_in || 0),
+  };
+}
