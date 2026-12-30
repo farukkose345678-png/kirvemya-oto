@@ -37,3 +37,11 @@
   - **Çift katmanlı Instagram video alımı:** `instagram.com/reel/<kod>` linkleri `kkinstagram.com` doğrudan medya yönlendirmesiyle indirilir; herhangi bir link kısıtına karşı kullanıcı videoyu direkt Telegram'a dosya/video olarak ilettiğinde Telegram Bot `getFile` API'si üzerinden (`20 MB`'a kadar) doğrudan alınır.
   - **Sıfır ek depolamalı onay bekletme:** Onay mesajı Telegram'a video önizlemesiyle (`sendVideo`) gönderildiğinde Telegram'ın döndürdüğü `file_id`, `3` başlık seçeneğiyle birlikte Secret Gist içindeki `pendingApprovals` tablosuna yazılır. Kullanıcı `[✅ 1/2/3]` tuşuna bastığında Instagram tekrar kazınmaz; doğrudan kaydedilen Telegram `file_id` indirilip `1080×1920` X şablonuna basılır.
   - **Mevcut X linkleri:** Düz X linki yine doğrudan kendi metniyle kuyruğa (`/hemen` ise yayına) girer; istenirse başına `/onay` eklenen X linkleri de aynı Onay/Red ekranına düşürülebilir.
+
+## 6. Sıfır Beklemeli Anlık Tetikleyici (Google Apps Script Webhook Köprüsü)
+- **Sorun:** GitHub Actions `*/10` zamanlayıcısı tek başına mesajları 0–10 dakika gecikmeyle görür.
+- **Çözüm (`0 TL`, Cloudflare yok):** `muhammetyzc2925@gmail.com` Google hesabında çalışan 30 satırlık **Google Apps Script Web App (`/exec?key=<WEBHOOK_SECRET>`)** Telegram `setWebhook` adresine bağlanır:
+  1. Sadece `?key=<WEBHOOK_SECRET>` doğrulamasından geçen ve `chat.id / from.id === 5715100649` olan mesaj/buton tıklamalarını kabul eder (`doPost` değer döndürmeden biter → Telegram'a temiz `HTTP 200 OK` döner, `302` hatası oluşmaz).
+  2. `LockService` kilidi altında gelen Telegram `Update` paketini Secret Gist içine `inbox_<update_id>.json` olarak ekler (arka arkaya 15 link atılsa bile hiçbir mesaj kaybolmaz).
+  3. Aynı saniyede Telegram'dan anlık geri bildirim (`"⚡ Aldım kanka, hemen hazırlıyorum..."` veya buton bildirimi) döner ve `workflow_dispatch` ile GitHub Actions bulutunu **0 saniye gecikmeyle** ateşler.
+  4. GitHub Actions `runCycle` başladığında Secret Gist'teki tüm `inbox_*.json` paketlerini sırayla işleyip temizler (`null` ile siler); `pollOwnerUpdates` ise webhook aktifken (`409 Conflict`) hata vermeden sessizce geçer. Saatlik zamanlayıcı da `10:00–00:00` kuyruk paylaşımları için çalışmaya devam eder.

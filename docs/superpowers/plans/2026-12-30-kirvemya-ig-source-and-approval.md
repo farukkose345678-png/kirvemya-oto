@@ -262,3 +262,43 @@ git add src/gist-state.mjs src/run-cycle.mjs .github/workflows/kirvemya.yml test
 git commit -m "feat(approval): wire Instagram source, Gemini 3-option approval buttons, and influencer tagging"
 ```
 Obtain free Google AI Studio `GEMINI_API_KEY` via Chrome (`https://aistudio.google.com/apikey`), set `gh secret set GEMINI_API_KEY --repo farukkose345678-png/kirvemya-oto`, push `main`, and verify via `gh workflow run kirvemya.yml`.
+
+---
+
+### Task 4: Zero-Wait Instant Telegram Webhook Bridge (`0s` Pickup, No 10-Min Delay)
+
+**Files:**
+- Create: `webhook/google-apps-script.gs`
+- Modify: `src/gist-state.mjs`
+- Modify: `src/telegram.mjs`
+- Modify: `src/run-cycle.mjs`
+- Test: `tests/v2-webhook-inbox.test.mjs`
+
+**Interfaces:**
+- Produces:
+  - `parseTelegramUpdateObject(upd: object, ownerId: number) -> { updateId: number, message: object | null, callback: object | null }`
+  - `loadState({ gistId, githubToken, fetchImpl })` additionally returns `inboxUpdates: Array<{ filename: string, update: object }>` sorted ascending by `update_id` (non-breaking property alongside state fields; or `loadStateWithInbox`).
+  - `clearInboxFiles({ gistId, githubToken, filenames: string[], fetchImpl }) -> Promise<void>` (sends `PATCH /gists/{gistId}` mapping each processed `inbox_*.json` filename to `null`).
+  - `pollOwnerUpdates` gracefully tolerates HTTP `409` (active Telegram webhook) by returning `{ nextOffset: offset, messages: [], callbacks: [] }` instead of throwing.
+  - `webhook/google-apps-script.gs`: standalone Google Apps Script Web App (`doPost(e)`) verifying `e.parameter.key === SCRIPT_PROP.WEBHOOK_SECRET`, filtering `ownerId === 5715100649`, writing `inbox_<update_id>.json` into Secret Gist under `LockService.getScriptLock()`, sending instant `<1s` Telegram acknowledgement, triggering GitHub `workflow_dispatch`, and returning `undefined` (`HTTP 200 OK` without `302` redirect).
+
+- [ ] **Step 1: Write failing tests in `tests/v2-webhook-inbox.test.mjs`**
+
+Test:
+1. `loadInboxUpdates` reads `inbox_102.json` and `inbox_101.json` from Gist files, sorts ascending (`101`, `102`), and `clearInboxFiles` patches them to `null` without overwriting `kirvemya_state.json`.
+2. `pollOwnerUpdates` returns empty `{ messages: [], callbacks: [] }` instead of throwing when Telegram returns HTTP `409 Conflict` (`webhook is active`).
+3. `runCycle` processes multiple rapid-fire `inbox_*.json` updates in order, deduplicates against `state.telegramOffset`, and clears processed `inbox_*.json` files from the Gist.
+
+- [ ] **Step 2: Run tests to verify RED failure**
+
+Run: `node --test tests/v2-webhook-inbox.test.mjs`
+Expected: FAIL (functions not exported / `pollOwnerUpdates` throws on 409)
+
+- [ ] **Step 3: Implement Gist inbox helpers, 409-safe `pollOwnerUpdates`, `runCycle` inbox draining, and `webhook/google-apps-script.gs`**
+
+- [ ] **Step 4: Run full test suite to verify GREEN**
+
+Run: `npm test`
+Expected: PASS (0 failures)
+
+- [ ] **Step 5: Commit, deploy Google Apps Script Web App + `GEMINI_API_KEY` in user's Chrome (`muhammetyzc2925@gmail.com`), register Telegram `setWebhook`, push `main`, and verify `<1s` live response**
