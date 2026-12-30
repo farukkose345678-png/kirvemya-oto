@@ -1,3 +1,8 @@
+import {
+  extractInstagramShortcode,
+  parseUserNoteIntent,
+} from "./ig-source.mjs";
+
 export function cleanTweetText(rawText) {
   return String(rawText || "")
     .replace(/https?:\/\/t\.co\/\S+/gi, "")
@@ -15,9 +20,11 @@ export function extractTweetUrlAndId(input) {
   };
 }
 
-export function parseTelegramCommand(rawInput) {
+export function parseTelegramCommand(rawInput, msgMeta = {}) {
   const text = String(rawInput || "").trim();
-  if (!text) return null;
+  const hasTelegramVideo = Boolean(msgMeta?.telegramVideoFileId);
+
+  if (!text && !hasTelegramVideo) return null;
 
   if (/^\/(start|yardim|help)\b/i.test(text)) {
     return { kind: "help" };
@@ -36,32 +43,76 @@ export function parseTelegramCommand(rawInput) {
     };
   }
 
-  const found = extractTweetUrlAndId(text);
-  if (!found) return null;
-
-  let remainder = text.replace(found.tweetUrl, "");
-  let immediate = false;
-  let force = false;
-
-  if (/(?:^|\s)\/hemen(?=\s|$)/i.test(remainder)) {
-    immediate = true;
-    remainder = remainder.replace(/(?:^|\s)\/hemen(?=\s|$)/gi, " ");
+  const foundX = extractTweetUrlAndId(text);
+  if (foundX) {
+    const intent = parseUserNoteIntent(text.replace(foundX.tweetUrl, ""));
+    const base = {
+      kind: "post",
+      immediate: intent.immediate,
+      force: intent.force,
+      tweetUrl: foundX.tweetUrl,
+      tweetId: foundX.tweetId,
+      customCaption: intent.customCaption,
+    };
+    if (intent.requireApproval || intent.tagAuthor || intent.explicitTagUsername) {
+      return {
+        ...base,
+        sourceKind: "x",
+        requireApproval: intent.requireApproval,
+        tagAuthor: intent.tagAuthor,
+        explicitTagUsername: intent.explicitTagUsername,
+      };
+    }
+    return base;
   }
-  if (/(?:^|\s)\/zorla(?=\s|$)/i.test(remainder)) {
-    force = true;
-    remainder = remainder.replace(/(?:^|\s)\/zorla(?=\s|$)/gi, " ");
+
+  const foundIg = extractInstagramShortcode(text);
+  if (foundIg) {
+    const intent = parseUserNoteIntent(text.replace(foundIg.igUrl, ""));
+    return {
+      kind: "post",
+      sourceKind: "instagram",
+      immediate: intent.immediate,
+      force: intent.force,
+      requireApproval: true,
+      tagAuthor: intent.tagAuthor,
+      explicitTagUsername: intent.explicitTagUsername,
+      igUrl: foundIg.igUrl,
+      shortcode: foundIg.shortcode,
+      tweetUrl: foundIg.igUrl,
+      tweetId: `ig_${foundIg.shortcode}`,
+      customCaption: intent.customCaption,
+    };
   }
 
-  const customCaption = remainder.trim() || null;
+  if (hasTelegramVideo) {
+    const intent = parseUserNoteIntent(text);
+    const uniqueSuffix =
+      msgMeta.telegramFileUniqueId || msgMeta.telegramVideoFileId;
+    return {
+      kind: "post",
+      sourceKind: "telegram_video",
+      immediate: intent.immediate,
+      force: intent.force,
+      requireApproval: true,
+      tagAuthor: intent.tagAuthor,
+      explicitTagUsername: intent.explicitTagUsername,
+      telegramVideoFileId: msgMeta.telegramVideoFileId,
+      tweetUrl: `telegram://video/${uniqueSuffix}`,
+      tweetId: `tg_${uniqueSuffix}`,
+      customCaption: intent.customCaption,
+    };
+  }
 
-  return {
-    kind: "post",
-    immediate,
-    force,
-    tweetUrl: found.tweetUrl,
-    tweetId: found.tweetId,
-    customCaption,
-  };
+  if (msgMeta?.replyToMessageId && text) {
+    return {
+      kind: "approval_reply",
+      replyToMessageId: Number(msgMeta.replyToMessageId),
+      customCaption: text,
+    };
+  }
+
+  return null;
 }
 
 export async function fetchTweetMedia(tweetId, fetchImpl = fetch) {
