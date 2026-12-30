@@ -78,6 +78,7 @@ test("runCycle warns on duplicate tweetId unless /zorla is provided", async () =
       allowedChatId: "5715100649",
       gistId: "g1",
       githubToken: "gt",
+      requireApprovalForAll: false,
       now: new Date("2026-12-30T11:30:00Z"), // 14:30 TR (not a scheduled hour)
     },
     ctx.deps
@@ -100,6 +101,7 @@ test("runCycle queues plain X URL and pops it on a scheduled Turkey posting hour
       allowedChatId: "5715100649",
       gistId: "g1",
       githubToken: "gt",
+      requireApprovalForAll: false,
       postingHoursTR: [13, 18, 22],
       now: new Date("2026-12-30T11:20:00Z"), // 14:20 TR
     },
@@ -118,6 +120,7 @@ test("runCycle queues plain X URL and pops it on a scheduled Turkey posting hour
       allowedChatId: "5715100649",
       gistId: "g1",
       githubToken: "gt",
+      requireApprovalForAll: false,
       postingHoursTR: [13, 18, 22],
       now: new Date("2026-12-30T15:05:00Z"), // 18:05 TR
     },
@@ -143,6 +146,7 @@ test("runCycle with /hemen and IG credentials publishes to Instagram and cleans 
       githubRepo: "faruk/kirvemya-oto",
       igUserId: "1784",
       igAccessToken: "IGAA_LIVE",
+      requireApprovalForAll: false,
       now: new Date("2026-12-30T11:20:00Z"),
     },
     ctxOk.deps
@@ -168,6 +172,7 @@ test("runCycle with /hemen and IG credentials publishes to Instagram and cleans 
       githubRepo: "faruk/kirvemya-oto",
       igUserId: "1784",
       igAccessToken: "IGAA_LIVE",
+      requireApprovalForAll: false,
       now: new Date("2026-12-30T11:20:00Z"),
     },
     ctxFail.deps

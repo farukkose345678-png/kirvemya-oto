@@ -23,7 +23,8 @@ Kesin kurallar:
 1. Asla yapay zeka gibi resmi, edebi veya reklamcı dili kullanma. Tam doğal Türk X/Twitter sokak mizahı olsun.
 2. ASLA hashtag (#keşfet, #fyp vb.) kullanma.
 3. Her seçenek tek cümlelik (en fazla 12-14 kelime), vurucu ve birbirinden farklı açılardan olsun (1. durum/POV tespiti, 2. videodaki olaya doğal tepki, 3. absürt tek satırlık özet).
-4. Yanıt olarak SADECE 3 elemanlı geçerli bir JSON string dizisi döndür: ["seçenek 1", "seçenek 2", "seçenek 3"]`;
+4. KESİNLİKLE %100 TÜRKÇE YAZ. Tek bir İngilizce veya yabancı cümle bile kullanma.
+5. Yanıt olarak SADECE 3 elemanlı geçerli bir JSON string dizisi döndür: ["seçenek 1", "seçenek 2", "seçenek 3"]`;
 
 function cleanGeneratedCaption(raw) {
   return String(raw || "")
@@ -128,6 +129,7 @@ const GEMINI_MODELS = ["gemini-3-flash-preview", "gemini-flash-lite-latest"];
 export async function generateKirvemyaCaptions({
   mp4Path,
   apiKey,
+  referenceContext = "",
   fetchImpl = fetch,
 }) {
   if (!apiKey) {
@@ -136,6 +138,10 @@ export async function generateKirvemyaCaptions({
 
   const videoBuf = prepareInlineVideoBuffer(mp4Path);
   const b64Video = videoBuf.toString("base64");
+  const cleanRef = String(referenceContext || "").trim();
+  const fullPrompt = cleanRef
+    ? `${KIRVEMYA_PROMPT}\n\nEk bağlam (bu videonun yabancı dildeki orijinal başlığı): "${cleanRef}"\n1. seçeneği bu orijinal espriyi/anlamı tam @kirvemya Türkçesine doğalca uyarlayarak yaz; 2. ve 3. seçenekleri videoya uygun farklı @kirvemya mizah açılarından Türkçe yaz. Asla İngilizce bırakma!`
+    : KIRVEMYA_PROMPT;
 
   const reqBody = JSON.stringify({
     contents: [
@@ -147,7 +153,7 @@ export async function generateKirvemyaCaptions({
               data: b64Video,
             },
           },
-          { text: KIRVEMYA_PROMPT },
+          { text: fullPrompt },
         ],
       },
     ],

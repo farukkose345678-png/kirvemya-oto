@@ -150,6 +150,7 @@ test("runCycle calls clearInboxFiles strictly once per cycle even when an immedi
       githubRepo: "farukkose345678-png/kirvemya-oto",
       igUserId: "1784",
       igAccessToken: "EAA_LIVE",
+      requireApprovalForAll: false,
       now: new Date("2026-12-30T13:20:00Z"),
     },
     {

@@ -9,6 +9,19 @@ export function cleanTweetText(rawText) {
     .trim();
 }
 
+export function isTurkishText(rawText, langHint = "") {
+  const text = cleanTweetText(rawText);
+  if (!text) return false;
+  if (String(langHint || "").toLowerCase() === "tr") return true;
+  if (/[ğüşöçıİĞÜŞÖÇ]/.test(text)) return true;
+
+  const trMatches =
+    text.match(
+      /\b(bir|bu|su|o|ve|ile|icin|gibi|ama|cok|daha|en|mi|mu|ne|nasil|neden|ben|sen|biz|siz|var|yok|olan|olunca|bizim|senin|onun|kendi|bak|abi|dayi|kral|amk|lan|ya|kanka|ektedir|seviyesi|tarihinin)\b/gi
+    ) || [];
+  return trMatches.length >= 2;
+}
+
 export function extractTweetUrlAndId(input) {
   const urlRegex =
     /https?:\/\/(?:www\.)?(?:x|twitter|fxtwitter|vxtwitter)\.com\/[^\s]+\/status\/(\d+)[^\s]*/i;
@@ -153,6 +166,7 @@ export async function fetchTweetMedia(tweetId, fetchImpl = fetch) {
   return {
     id,
     text,
+    ...(tweet.lang ? { lang: tweet.lang } : {}),
     videoUrl,
     author: tweet.author?.screen_name || "unknown",
   };

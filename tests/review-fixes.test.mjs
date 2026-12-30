@@ -164,6 +164,7 @@ test("runCycle records postedIds even if sendTelegramVideo throws after IG publi
       githubRepo: "faruk/kirvemya-oto",
       igUserId: "1784",
       igAccessToken: "IGAA_FRESH_SECRET",
+      requireApprovalForAll: false,
       now: new Date("2026-12-30T11:20:00Z"),
     },
     deps

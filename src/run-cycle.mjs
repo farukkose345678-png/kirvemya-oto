@@ -12,7 +12,11 @@ try {
   // ignore
 }
 
-import { parseTelegramCommand, fetchTweetMedia } from "./tweet-parser.mjs";
+import {
+  parseTelegramCommand,
+  fetchTweetMedia,
+  isTurkishText,
+} from "./tweet-parser.mjs";
 import {
   fetchInstagramReelMedia,
   parseUserNoteIntent,
@@ -231,6 +235,7 @@ export async function runCycle(config, customDeps = defaultDeps) {
     geminiApiKey = "",
     postingHoursTR = DEFAULT_POSTING_HOURS_TR,
     forceDrainOne = false,
+    requireApprovalForAll = true,
     now = new Date(),
   } = config;
 
@@ -543,13 +548,14 @@ export async function runCycle(config, customDeps = defaultDeps) {
     }
 
     if (cmd.kind === "post") {
+      const needsApproval = Boolean(cmd.requireApproval || requireApprovalForAll);
       const inActivePipeline =
         state.queue.some((q) => q.tweetId === cmd.tweetId) ||
         immediateJobs.some((j) => j.tweetId === cmd.tweetId) ||
         state.pendingApprovals.some((p) => p.sourceId === cmd.tweetId);
       const alreadyDone =
         inActivePipeline ||
-        (!cmd.requireApproval && state.postedIds.includes(cmd.tweetId));
+        (!needsApproval && state.postedIds.includes(cmd.tweetId));
 
       if (alreadyDone && !cmd.force) {
         await deps.sendTelegramMessage({
@@ -562,7 +568,7 @@ export async function runCycle(config, customDeps = defaultDeps) {
         continue;
       }
 
-      if (cmd.requireApproval) {
+      if (needsApproval) {
         const stageRawPath = path.join(
           os.tmpdir(),
           `kirvemya_stage_${cmd.tweetId}_${Date.now()}.mp4`
@@ -570,7 +576,8 @@ export async function runCycle(config, customDeps = defaultDeps) {
         try {
           let authorUsername = null;
           let videoUrl = null;
-          let defaultXCaption = null;
+          let defaultTurkishXCaption = null;
+          let foreignReferenceContext = "";
 
           if (cmd.sourceKind === "instagram") {
             const igMedia = await deps.fetchInstagramReelMedia(cmd.shortcode);
@@ -587,7 +594,11 @@ export async function runCycle(config, customDeps = defaultDeps) {
             const xMedia = await deps.fetchTweetMedia(cmd.tweetId);
             authorUsername = sanitizeIgUsername(xMedia.author);
             videoUrl = xMedia.videoUrl;
-            defaultXCaption = xMedia.text;
+            if (isTurkishText(xMedia.text, xMedia.lang)) {
+              defaultTurkishXCaption = xMedia.text;
+            } else {
+              foreignReferenceContext = xMedia.text || "";
+            }
             await deps.downloadBinary(videoUrl, stageRawPath);
           }
 
@@ -598,12 +609,13 @@ export async function runCycle(config, customDeps = defaultDeps) {
           let options = [];
           if (cmd.customCaption) {
             options = [cmd.customCaption];
-          } else if (defaultXCaption) {
-            options = [defaultXCaption];
+          } else if (defaultTurkishXCaption) {
+            options = [defaultTurkishXCaption];
           } else if (geminiApiKey) {
             options = await deps.generateKirvemyaCaptions({
               mp4Path: stageRawPath,
               apiKey: geminiApiKey,
+              referenceContext: foreignReferenceContext,
             });
           }
 

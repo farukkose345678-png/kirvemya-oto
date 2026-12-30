@@ -82,6 +82,7 @@ test("runCycle drains multiple rapid-fire webhook inbox updates in order, dedupl
       allowedChatId: "5715100649",
       gistId: "g1",
       githubToken: "gt",
+      requireApprovalForAll: false,
       now: new Date("2026-12-30T01:10:00Z"), // 04:10 TR (night hour so queued items remain in queue)
     },
     {
