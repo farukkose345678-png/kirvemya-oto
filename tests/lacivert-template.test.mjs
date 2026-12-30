@@ -71,6 +71,7 @@ test("buildOverlayHtml renders #141C28 background, 3-dotless white Takip et butt
 
   assert.ok(html.includes("#141C28"), "must draw #141C28 background");
   assert.ok(html.includes('"Takip et"'), "must draw Takip et button");
+  assert.ok(html.includes("M20.396 11") && /#1D9BF0/i.test(html), "must draw official #1D9BF0 Twitter verified blue checkmark");
   assert.ok(!html.includes("#FCFCFC"), "must completely remove #FCFCFC white background");
   assert.ok(!html.includes('".com"'), "must remove X.com label");
   assert.ok(!html.includes("dotsCenterX"), "must NOT draw 3-dots menu next to Takip et");
