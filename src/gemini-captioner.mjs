@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 
-const MAX_INLINE_VIDEO_BYTES = 18 * 1024 * 1024;
+const MAX_INLINE_VIDEO_BYTES = 13 * 1024 * 1024;
 
 const KIRVEMYA_PROMPT = `Sen @kirvemya adlı çok popüler bir Türk X (Twitter) ve Instagram mizah sayfasının editörüsün.
 Ekteki videonun hem görüntüsünü izle hem de içindeki Türkçe konuşmaları, ses tonunu, ortamı ve ince espriyi dinle.
@@ -28,8 +28,11 @@ Kesin kurallar:
 function cleanGeneratedCaption(raw) {
   return String(raw || "")
     .replace(/#[\p{L}\p{N}_]+/gu, "")
-    .replace(/^["'“”‘’\s\d.)\-]+/, "")
-    .replace(/["'“”‘’\s]+$/, "")
+    .trim()
+    .replace(/^["'“”‘’]+|["'“”‘’]+$/g, "")
+    .trim()
+    .replace(/^(?:\d+[.)]\s+|[-*•–—]\s+)/, "")
+    .replace(/^["'“”‘’]+|["'“”‘’]+$/g, "")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -134,7 +137,7 @@ export async function generateKirvemyaCaptions({
 
   const url =
     `https://generativelanguage.googleapis.com/v1beta/models/` +
-    `gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
+    `gemini-flash-latest:generateContent?key=${encodeURIComponent(apiKey)}`;
 
   const res = await fetchImpl(url, {
     method: "POST",
@@ -168,6 +171,7 @@ export async function generateKirvemyaCaptions({
   const data = await res.json();
   const rawText =
     data?.candidates?.[0]?.content?.parts
+      ?.filter((p) => !p?.thought)
       ?.map((p) => p.text || "")
       .join("\n") || "";
 

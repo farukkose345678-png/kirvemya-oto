@@ -772,13 +772,6 @@ export async function runCycle(config, customDeps = defaultDeps) {
             state.postedIds.push(job.tweetId);
           }
           await deps.saveState({ gistId, githubToken, state });
-  if (inboxItems.length > 0) {
-    await deps.clearInboxFiles({
-      gistId,
-      githubToken,
-      filenames: inboxItems.map((i) => i.filename),
-    });
-  }
         } finally {
           await deps.deleteEphemeralReleaseVideo({
             githubRepo,
@@ -816,13 +809,6 @@ export async function runCycle(config, customDeps = defaultDeps) {
         state.postedIds.push(job.tweetId);
       }
       await deps.saveState({ gistId, githubToken, state });
-  if (inboxItems.length > 0) {
-    await deps.clearInboxFiles({
-      gistId,
-      githubToken,
-      filenames: inboxItems.map((i) => i.filename),
-    });
-  }
     } catch (err) {
       if (job.fromQueue && !igPublishedOk && (job.retries || 0) < 1) {
         state.queue.unshift({ ...job, retries: (job.retries || 0) + 1 });
@@ -833,13 +819,6 @@ export async function runCycle(config, customDeps = defaultDeps) {
         text: `❌ Video hazırlama/paylaşma hatası (${job.tweetId}): ${err.message}`,
       });
       await deps.saveState({ gistId, githubToken, state });
-  if (inboxItems.length > 0) {
-    await deps.clearInboxFiles({
-      gistId,
-      githubToken,
-      filenames: inboxItems.map((i) => i.filename),
-    });
-  }
     } finally {
       for (const p of [outPath, localInputPath]) {
         try {

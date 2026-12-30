@@ -120,11 +120,18 @@ export function computeLayoutBounds({
 }
 
 export async function downloadBinary(url, destPath, fetchImpl = fetch) {
+  if (!url || typeof url !== "string") {
+    throw new Error("İndirilecek geçerli bir video URL'si bulunamadı.");
+  }
   const res = await fetchImpl(url, {
     headers: { "User-Agent": "Mozilla/5.0 (compatible; KirvemyaBot/1.0)" },
   });
   if (!res.ok) {
     throw new Error(`Video indirilemedi (HTTP ${res.status})`);
+  }
+  const contentType = String(res.headers?.get?.("content-type") || "");
+  if (/text\/html/i.test(contentType)) {
+    throw new Error("Video yerine HTML giriş sayfası döndü; lütfen videoyu direkt Telegram'a ilet.");
   }
   fs.mkdirSync(path.dirname(destPath), { recursive: true });
   fs.writeFileSync(destPath, Buffer.from(await res.arrayBuffer()));

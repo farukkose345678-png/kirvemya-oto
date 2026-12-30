@@ -49,7 +49,7 @@ test("generateKirvemyaCaptions sends MP4 to Gemini 2.5 Flash, unwraps fenced JSO
       fetchImpl: mockFetch,
     });
 
-    assert.match(capturedUrl, /gemini-2\.5-flash:generateContent/);
+    assert.match(capturedUrl, /gemini-flash-latest:generateContent/);
     assert.ok(
       JSON.stringify(capturedBody).includes("Sigarasını bile bırakmadan"),
       "prompt should include @kirvemya real few-shot examples"

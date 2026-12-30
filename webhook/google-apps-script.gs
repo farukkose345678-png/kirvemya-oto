@@ -13,16 +13,24 @@
 function doPost(e) {
   try {
     var props = PropertiesService.getScriptProperties().getProperties();
-    if (!e || !e.parameter || e.parameter.key !== props.WEBHOOK_SECRET) {
+    if (
+      !props.WEBHOOK_SECRET ||
+      !e ||
+      !e.parameter ||
+      e.parameter.key !== props.WEBHOOK_SECRET
+    ) {
       return;
     }
-    if (!e.postData || !e.postData.contents) {
+    if (!e.postData || !e.postData.contents || !props.ALLOWED_CHAT_ID) {
       return;
     }
 
     var rawBody = e.postData.contents;
     var upd = JSON.parse(rawBody);
     var ownerId = Number(props.ALLOWED_CHAT_ID);
+    if (!isFinite(ownerId)) {
+      return;
+    }
 
     var isOwnerMsg =
       upd.message &&
@@ -31,47 +39,18 @@ function doPost(e) {
     var isOwnerCb =
       upd.callback_query &&
       upd.callback_query.from &&
-      Number(upd.callback_query.from.id) === ownerId;
+      Number(upd.callback_query.from.id) === ownerId &&
+      (!upd.callback_query.message ||
+        !upd.callback_query.message.chat ||
+        Number(upd.callback_query.message.chat.id) === ownerId);
 
     if (!isOwnerMsg && !isOwnerCb) {
       return;
     }
 
-    // 1. Instant <0.5s feedback on Telegram so the bot feels 100% live
-    if (isOwnerCb) {
-      UrlFetchApp.fetch(
-        "https://api.telegram.org/bot" +
-          props.TELEGRAM_BOT_TOKEN +
-          "/answerCallbackQuery",
-        {
-          method: "post",
-          contentType: "application/json",
-          payload: JSON.stringify({
-            callback_query_id: String(upd.callback_query.id),
-            text: "⚡ Aldım kanka, bulut hemen işliyor...",
-          }),
-          muteHttpExceptions: true,
-        }
-      );
-    } else if (isOwnerMsg) {
-      UrlFetchApp.fetch(
-        "https://api.telegram.org/bot" +
-          props.TELEGRAM_BOT_TOKEN +
-          "/sendMessage",
-        {
-          method: "post",
-          contentType: "application/json",
-          payload: JSON.stringify({
-            chat_id: ownerId,
-            text: "⚡ Aldım kanka, hemen işliyorum...",
-            disable_web_page_preview: true,
-          }),
-          muteHttpExceptions: true,
-        }
-      );
-    }
-
-    // 2. Lossless queue write into Secret Gist under ScriptLock
+    // 1. Lossless queue write into Secret Gist under ScriptLock FIRST
+    var gistOk = false;
+    var gistCode = 0;
     var lock = LockService.getScriptLock();
     lock.waitLock(15000);
     try {
@@ -79,7 +58,7 @@ function doPost(e) {
       var filesObj = {};
       filesObj[fname] = { content: rawBody };
 
-      UrlFetchApp.fetch(
+      var gistRes = UrlFetchApp.fetch(
         "https://api.github.com/gists/" + props.STATE_GIST_ID,
         {
           method: "patch",
@@ -93,12 +72,14 @@ function doPost(e) {
           muteHttpExceptions: true,
         }
       );
+      gistCode = gistRes.getResponseCode();
+      gistOk = gistCode >= 200 && gistCode < 300;
     } finally {
       lock.releaseLock();
     }
 
-    // 3. Fire GitHub Actions workflow_dispatch immediately (0-second wait!)
-    UrlFetchApp.fetch(
+    // 2. Fire GitHub Actions workflow_dispatch immediately (0-second wait!)
+    var dispatchRes = UrlFetchApp.fetch(
       "https://api.github.com/repos/" +
         props.GITHUB_REPO +
         "/actions/workflows/kirvemya.yml/dispatches",
@@ -114,6 +95,51 @@ function doPost(e) {
         muteHttpExceptions: true,
       }
     );
+    var dispatchCode = dispatchRes.getResponseCode();
+    var dispatchOk = dispatchCode >= 200 && dispatchCode < 300;
+
+    // 3. Report accurate status to Telegram in <1s
+    var statusText =
+      gistOk && dispatchOk
+        ? "⚡ Aldım kanka, hemen işliyorum..."
+        : "⚠️ Bulut tetikleme uyarısı (Gist HTTP " +
+          gistCode +
+          ", Actions HTTP " +
+          dispatchCode +
+          ")";
+
+    if (isOwnerCb) {
+      UrlFetchApp.fetch(
+        "https://api.telegram.org/bot" +
+          props.TELEGRAM_BOT_TOKEN +
+          "/answerCallbackQuery",
+        {
+          method: "post",
+          contentType: "application/json",
+          payload: JSON.stringify({
+            callback_query_id: String(upd.callback_query.id),
+            text: statusText,
+          }),
+          muteHttpExceptions: true,
+        }
+      );
+    } else if (isOwnerMsg) {
+      UrlFetchApp.fetch(
+        "https://api.telegram.org/bot" +
+          props.TELEGRAM_BOT_TOKEN +
+          "/sendMessage",
+        {
+          method: "post",
+          contentType: "application/json",
+          payload: JSON.stringify({
+            chat_id: ownerId,
+            text: statusText,
+            disable_web_page_preview: true,
+          }),
+          muteHttpExceptions: true,
+        }
+      );
+    }
   } catch (err) {
     console.error("Webhook error:", err);
   }

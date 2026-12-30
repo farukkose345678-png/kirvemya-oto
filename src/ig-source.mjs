@@ -1,13 +1,14 @@
 export function sanitizeIgUsername(raw) {
   const cleaned = String(raw || "")
     .trim()
-    .replace(/^@+/, "");
+    .replace(/^@+/, "")
+    .replace(/\.+$/, "");
   return /^[A-Za-z0-9._]{1,30}$/.test(cleaned) ? cleaned : null;
 }
 
 export function extractInstagramShortcode(input) {
   const regex =
-    /https?:\/\/(?:www\.)?(?:instagram|kkinstagram|ddinstagram)\.com\/(?:(?!reel\/|reels\/|p\/|tv\/)[A-Za-z0-9_.]+\/)?(?:reel|reels|p|tv)\/([A-Za-z0-9_-]+)[^\s]*/i;
+    /https?:\/\/(?:(?:www|m)\.)?(?:instagram|kkinstagram|ddinstagram)\.com\/(?:(?!reel\/|reels\/|p\/|tv\/)[A-Za-z0-9_.]+\/)?(?:reel|reels|p|tv)\/(?!audio(?:\/|$|\?))([A-Za-z0-9_-]+)[^\s]*/i;
   const match = String(input || "").match(regex);
   if (!match) return null;
   return {
@@ -28,6 +29,13 @@ export function parseUserNoteIntent(rawNote) {
     immediate = true;
     rem = rem.replace(/(?:^|\s)\/hemen(?=\s|$)/gi, " ");
   }
+  if (/(?:^|\s)hemen\s+(?:at|payla[şsSŞ])(?:\s+ve)?(?=\s|$|[.,!])/i.test(rem)) {
+    immediate = true;
+    rem = rem.replace(
+      /(?:^|\s)hemen\s+(?:at|payla[şsSŞ])(?:\s+ve)?(?=\s|$|[.,!])/gi,
+      " "
+    );
+  }
   if (/(?:^|\s)\/zorla(?=\s|$)/i.test(rem)) {
     force = true;
     rem = rem.replace(/(?:^|\s)\/zorla(?=\s|$)/gi, " ");
@@ -37,9 +45,9 @@ export function parseUserNoteIntent(rawNote) {
     rem = rem.replace(/(?:^|\s)\/onay(?=\s|$)/gi, " ");
   }
 
-  // "@username etiketle" or "(@username'i etiketle)"
+  // "@username etiketle", "@username'yi etiketle", "(@username'i ETİKETLE)"
   rem = rem.replace(
-    /\(?@([A-Za-z0-9._]{1,30})(?:['’]?[ıiuü])?\s+etiketle[.!,]*\)?/gi,
+    /\(?@([A-Za-z0-9._]{1,30})(?:['’]?[yY]?[ıiuüIİUÜ])?\s+et[iİıI]ketle[.!,]*\)?/gi,
     (_, uname) => {
       tagAuthor = true;
       explicitTagUsername = sanitizeIgUsername(uname);
@@ -47,9 +55,9 @@ export function parseUserNoteIntent(rawNote) {
     }
   );
 
-  // "etiketle @username" or "/etiketle @username"
+  // "etiketle @username." or "/etiketle @username"
   rem = rem.replace(
-    /\(?\/?etiketle\s+@([A-Za-z0-9._]{1,30})[.!,]*\)?/gi,
+    /\(?\/?et[iİıI]ketle\s+@([A-Za-z0-9._]{1,30})[,!]*\)?/gi,
     (_, uname) => {
       tagAuthor = true;
       explicitTagUsername = sanitizeIgUsername(uname);
@@ -57,9 +65,9 @@ export function parseUserNoteIntent(rawNote) {
     }
   );
 
-  // "(hesabı etiketle)", "influencerı etiketle", "etiketle", "/etiketle"
+  // "(hesabı etiketle)", "HESABI ETİKETLE", "influencer'ı etiketle", "etiketle"
   rem = rem.replace(
-    /(?:^|[\s,])\(?(?:(?:hesab[ıi]|influencer['’]?[ıi]|sayfay[ıi]|kişiyi|kisiyi|sahibini)\s+)?\/?etiketle[.!,]*\)?(?=\s|$|[.,!])/gi,
+    /(?:^|[\s,])\(?(?:ve\s+)?(?:(?:hesab[ıiIİ]|[iİıI]nfluencer['’]?[ıiIİ]|sayfay[ıiIİ]|k[iİıI][şsSŞ][iİıI]y[iİıI]|sah[iİıI]b[iİıI]n[iİıI])\s+)?\/?et[iİıI]ketle[.!,]*\)?(?=\s|$|[.,!])/gi,
     () => {
       tagAuthor = true;
       return " ";
@@ -96,6 +104,13 @@ function extractOgVideoFromHtml(html) {
   return m ? m[1].replace(/&amp;/g, "&") : null;
 }
 
+function isLikelyHtmlPageRedirect(loc) {
+  if (!loc || !/^https?:\/\//i.test(loc)) return true;
+  return /(?:^|\/\/)(?:www\.|m\.)?instagram\.com\/(?:accounts|login|reel|reels|p|tv|challenge)\b/i.test(
+    loc
+  );
+}
+
 export async function fetchInstagramReelMedia(shortcode, fetchImpl = fetch) {
   const code = String(shortcode || "").trim();
   if (!code) {
@@ -113,14 +128,19 @@ export async function fetchInstagramReelMedia(shortcode, fetchImpl = fetch) {
         redirect: "manual",
       });
       const loc = res.headers?.get?.("location");
-      if (res.status >= 300 && res.status < 400 && loc && /^https?:\/\//i.test(loc)) {
+      if (
+        res.status >= 300 &&
+        res.status < 400 &&
+        loc &&
+        !isLikelyHtmlPageRedirect(loc)
+      ) {
         videoUrl = loc;
         break;
       }
       if (res.ok) {
         const html = await res.text();
         const ogUrl = extractOgVideoFromHtml(html);
-        if (ogUrl) {
+        if (ogUrl && !isLikelyHtmlPageRedirect(ogUrl)) {
           videoUrl = ogUrl;
           break;
         }
