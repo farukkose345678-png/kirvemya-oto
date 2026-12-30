@@ -2,8 +2,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import dns from "node:dns";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+
+try {
+  dns.setDefaultResultOrder("ipv4first");
+} catch {
+  // ignore
+}
 
 import { parseTelegramCommand, fetchTweetMedia } from "./tweet-parser.mjs";
 import {
@@ -289,11 +296,19 @@ export async function runCycle(config, customDeps = defaultDeps) {
     if (parsed.callback) inboxCallbacks.push(parsed.callback);
   }
 
-  const polled = await deps.pollOwnerUpdates({
-    botToken,
-    allowedChatId,
-    offset: state.telegramOffset,
-  });
+  let polled = { nextOffset: state.telegramOffset, messages: [], callbacks: [] };
+  try {
+    polled = await deps.pollOwnerUpdates({
+      botToken,
+      allowedChatId,
+      offset: state.telegramOffset,
+    });
+  } catch (pollErr) {
+    console.warn(
+      "pollOwnerUpdates yedek sorgu uyarısı (inbox devam ediyor):",
+      pollErr?.message || pollErr
+    );
+  }
   state.telegramOffset = Math.max(state.telegramOffset, polled.nextOffset || 0);
   const messages = [...inboxMessages, ...(polled.messages || [])];
   const callbacks = [...inboxCallbacks, ...(polled.callbacks || [])];
@@ -528,11 +543,13 @@ export async function runCycle(config, customDeps = defaultDeps) {
     }
 
     if (cmd.kind === "post") {
-      const alreadyDone =
-        state.postedIds.includes(cmd.tweetId) ||
+      const inActivePipeline =
         state.queue.some((q) => q.tweetId === cmd.tweetId) ||
         immediateJobs.some((j) => j.tweetId === cmd.tweetId) ||
         state.pendingApprovals.some((p) => p.sourceId === cmd.tweetId);
+      const alreadyDone =
+        inActivePipeline ||
+        (!cmd.requireApproval && state.postedIds.includes(cmd.tweetId));
 
       if (alreadyDone && !cmd.force) {
         await deps.sendTelegramMessage({

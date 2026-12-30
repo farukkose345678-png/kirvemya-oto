@@ -74,11 +74,27 @@ export function parseUserNoteIntent(rawNote) {
     }
   );
 
+  // Standalone "@username" line (e.g. user wrote caption on line 1 and "@emre.offfline" on line 2 without writing "etiketle")
+  const remainingLines = [];
+  for (const rawLine of rem.split(/\r?\n/)) {
+    const trimmedLine = rawLine.replace(/\s+/g, " ").trim();
+    if (!trimmedLine) continue;
+    const standaloneHandle = trimmedLine.match(
+      /^(?:(?:🎥|📹|📷|👤|via|cr:?|credit:?)\s*)?@([A-Za-z0-9._]{1,30})[.!,]*$/i
+    );
+    if (standaloneHandle) {
+      const cleanHandle = sanitizeIgUsername(standaloneHandle[1]);
+      if (cleanHandle) {
+        tagAuthor = true;
+        explicitTagUsername = cleanHandle;
+        continue;
+      }
+    }
+    remainingLines.push(trimmedLine);
+  }
+
   const customCaption =
-    rem
-      .split(/\r?\n/)
-      .map((line) => line.replace(/\s+/g, " ").trim())
-      .filter(Boolean)
+    remainingLines
       .join("\n")
       .replace(/^[,.\-–—\s]+|[,.\s]+$/g, "")
       .trim() || null;

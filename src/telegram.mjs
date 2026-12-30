@@ -1,5 +1,45 @@
 import fs from "node:fs";
 import path from "node:path";
+import dns from "node:dns";
+import net from "node:net";
+
+try {
+  dns.setDefaultResultOrder("ipv4first");
+  net.setDefaultAutoSelectFamilyAttemptTimeout?.(3000);
+} catch {
+  // ignore on older runtimes
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function fetchTelegramWithRetry(
+  fetchImpl,
+  url,
+  opts = undefined,
+  maxAttempts = 3
+) {
+  let lastErr = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const res = opts !== undefined ? await fetchImpl(url, opts) : await fetchImpl(url);
+      if (res.status >= 502 && res.status <= 504 && attempt < maxAttempts) {
+        await sleep(150 * attempt);
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxAttempts) {
+        await sleep(150 * attempt);
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
+}
 
 async function readTelegramError(res) {
   try {
@@ -74,7 +114,7 @@ export async function pollOwnerUpdates({
   fetchImpl = fetch,
 }) {
   const url = `https://api.telegram.org/bot${botToken}/getUpdates?offset=${offset}&timeout=2`;
-  const res = await fetchImpl(url);
+  const res = await fetchTelegramWithRetry(fetchImpl, url);
   if (res.status === 409) {
     // Active Telegram webhook handles instant updates via Gist inbox
     return { nextOffset: offset, messages: [], callbacks: [] };
@@ -117,7 +157,8 @@ export async function sendTelegramMessage({
   if (replyMarkup) {
     payload.reply_markup = replyMarkup;
   }
-  const res = await fetchImpl(
+  const res = await fetchTelegramWithRetry(
+    fetchImpl,
     `https://api.telegram.org/bot${botToken}/sendMessage`,
     {
       method: "POST",
@@ -170,7 +211,8 @@ export async function sendTelegramVideo({
     path.basename(mp4Path)
   );
 
-  const res = await fetchImpl(
+  const res = await fetchTelegramWithRetry(
+    fetchImpl,
     `https://api.telegram.org/bot${botToken}/sendVideo`,
     {
       method: "POST",
@@ -199,7 +241,8 @@ export async function answerTelegramCallbackQuery({
   text = "",
   fetchImpl = fetch,
 }) {
-  const res = await fetchImpl(
+  const res = await fetchTelegramWithRetry(
+    fetchImpl,
     `https://api.telegram.org/bot${botToken}/answerCallbackQuery`,
     {
       method: "POST",
@@ -222,7 +265,8 @@ export async function downloadTelegramFile({
   destPath,
   fetchImpl = fetch,
 }) {
-  const metaRes = await fetchImpl(
+  const metaRes = await fetchTelegramWithRetry(
+    fetchImpl,
     `https://api.telegram.org/bot${botToken}/getFile?file_id=${encodeURIComponent(fileId)}`
   );
   if (!metaRes.ok) {
@@ -235,7 +279,8 @@ export async function downloadTelegramFile({
     throw new Error("Telegram dosya yolu alınamadı (video 20 MB bot indirme sınırını aşıyor olabilir).");
   }
 
-  const dlRes = await fetchImpl(
+  const dlRes = await fetchTelegramWithRetry(
+    fetchImpl,
     `https://api.telegram.org/file/bot${botToken}/${filePath}`
   );
   if (!dlRes.ok) {

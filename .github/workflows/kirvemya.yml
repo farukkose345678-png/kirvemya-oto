@@ -42,6 +42,7 @@ jobs:
 
       - name: Run Kirvemya Automation Cycle
         env:
+          NODE_OPTIONS: "--dns-result-order=ipv4first"
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           ALLOWED_TELEGRAM_CHAT_ID: ${{ secrets.ALLOWED_TELEGRAM_CHAT_ID }}
           STATE_GIST_ID: ${{ secrets.STATE_GIST_ID }}
