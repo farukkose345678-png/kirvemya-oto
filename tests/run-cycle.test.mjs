@@ -149,6 +149,7 @@ test("runCycle with /hemen and IG credentials publishes to Instagram and cleans 
   );
 
   assert.equal(ctxOk.igPublished.length, 1);
+  assert.equal(ctxOk.igPublished[0].caption, "Orijinal tweet 999");
   assert.equal(ctxOk.cleanedTags.length, 1);
   assert.deepEqual(ctxOk.state.postedIds, ["999"]);
 

@@ -5,7 +5,7 @@ export function defaultState() {
     telegramOffset: 0,
     queue: [],
     postedIds: [],
-    reelCaption: "Takip etmeyi unutmayın @kirvemya",
+    reelCaption: "",
     igAccessToken: null,
     igSecretFingerprint: null,
     igTokenRefreshedAt: null,

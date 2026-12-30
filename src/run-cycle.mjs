@@ -243,7 +243,7 @@ export async function runCycle(config, deps = defaultDeps) {
           `• Toplam paylaşılan: ${state.postedIds.length} video\n` +
           `• Instagram Otomatik Reels: ${igMode ? "Aktif ✅" : "Henüz bağlanmadı (Telegram'a hazır MP4 atılır)"}\n` +
           `• Paylaşım saatleri (TR): ${postingHoursTR.map((h) => `${h}:00`).join(", ")}\n` +
-          `• Reels açıklaması: ${state.reelCaption}`,
+          `• Reels açıklaması: ${state.reelCaption || "Posttaki metnin birebir aynısı (etiketsiz)"}`,
       });
       continue;
     }
