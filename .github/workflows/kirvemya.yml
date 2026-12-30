@@ -1,0 +1,50 @@
+name: Kirvemya 7-24 Cloud Automation
+
+on:
+  schedule:
+    # Polls Telegram and handles Turkey posting slots (UTC+3) automatically 24/7
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+    inputs:
+      force_drain_one:
+        description: "Kuyruktaki sıradaki 1 videoyu saat beklemeden hemen paylaş"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+concurrency:
+  group: kirvemya-automation-single
+  cancel-in-progress: false
+
+jobs:
+  run-kirvemya:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Verify FFmpeg and Chrome
+        run: |
+          ffmpeg -version | head -n 1
+          google-chrome --version
+
+      - name: Run Kirvemya Automation Cycle
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          ALLOWED_TELEGRAM_CHAT_ID: ${{ secrets.ALLOWED_TELEGRAM_CHAT_ID }}
+          STATE_GIST_ID: ${{ secrets.STATE_GIST_ID }}
+          GH_PAT: ${{ secrets.GH_PAT }}
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          POSTING_HOURS_TR: ${{ vars.POSTING_HOURS_TR || '13,18,22' }}
+          FORCE_DRAIN_ONE: ${{ inputs.force_drain_one || 'false' }}
+        run: node src/run-cycle.mjs
