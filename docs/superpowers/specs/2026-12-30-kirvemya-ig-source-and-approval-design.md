@@ -10,10 +10,13 @@
 ## 2. Hedefler, Kapsam Dışı ve Kaçınılacaklar (Goals, Non-Goals & Anti-Goals)
 - **Hedefler (Goals):**
   1. `@KirvemBot`'a gönderilen **Instagram Reels/Post linklerini** (`instagram.com/reel/...`, `instagram.com/p/...`) ve **direkt Telegram'a yüklenen/iletilen MP4 videoları** kabul etmek.
-  2. Kullanıcı linkin/videonun altına **kendi cümlesini yazdıysa**, yapay zekayı devreye sokmadan doğrudan kullanıcının yazdığı metni kullanmak.
-  3. Kullanıcı Instagram linkini veya MP4 videoyu **yazısız (boş) attıysa**, ücretsiz **Google Gemini (`gemini-2.5-flash`)** multimodal API ile videonun görüntüsünü ve Türkçe sesini analiz edip `@kirvemya`'nın gerçek geçmiş postlarındaki üslupla **3 farklı tweet başlığı alternatifi** üretmek.
-  4. Paylaşmadan önce Telegram'da video önizlemesiyle birlikte **`[✅ 1]` `[✅ 2]` `[✅ 3]` `[❌ Reddet]`** inline butonları sunmak (ayrıca kullanıcı bu mesaja yanıt/reply yazarak kendi özel başlığıyla da onaylayabilir).
-  5. Onaylandığında seçilen başlıkla (hem X şablon üst yazısı hem Instagram Reels açıklaması birebir aynı, etiketsiz) saatlik kuyruğa (`10:00–00:00`) eklemek; ilk mesaj `/hemen` ile atıldıysa onaylandığı döngüde anında `@kirvemya`'da yayınlamak. Reddedildiğinde iptal etmek.
+  2. **Akıllı Talimat & Influencer Etiketleme (`etiketle`):**
+     - Kullanıcının link altına yazdığı not bir **talimat** mı (`etiketle`, `hesabı etiketle`, `hemen at ve etiketle`, `@hesap etiketle`) yoksa **doğrudan başlık** mı ayırt edilir; `"etiketle"` gibi komut kelimeleri **asla** şablona veya açıklamaya düz yazı olarak basılmaz.
+     - Kullanıcı `etiketle` (veya `/etiketle`) dediğinde, Instagram Reels linkinden video sahibinin gerçek **`@kullaniciadi`** bilgisi otomatik çekilir (veya kullanıcı açıkça `@isim` belirttiyse o alınır).
+     - **X şablonunun üstünde** sadece temiz tweet esprisi yer alır (Twitter şablon doğallığı bozulmaz); **Instagram tarafında** ise hem Reels açıklamasının alt satırına `@kullaniciadi` eklenir hem de Instagram Graph API `user_tags` ile videoya resmi kişi etiketi basılır (influencer'a bildirim gider).
+  3. Kullanıcı sadece `etiketle` yazıp başlık yazmadıysa veya linki tamamen **boş** attıysa, ücretsiz **Google Gemini (`gemini-2.5-flash`)** multimodal API ile videonun görüntüsünü ve Türkçe sesini analiz edip `@kirvemya`'nın gerçek geçmiş postlarındaki üslupla **3 farklı tweet başlığı alternatifi** üretmek.
+  4. Paylaşmadan önce Telegram'da video önizlemesiyle birlikte hem **şablon başlık seçeneklerini** hem **etiketlenecek `@kullaniciadi` bilgisini** gösterip **`[✅ 1]` `[✅ 2]` `[✅ 3]` `[❌ Reddet]`** inline butonları sunmak (kullanıcı kendi başlığını yazdıysa da tek **`[✅ Onayla]` `[❌ Reddet]`** ekranıyla son teyit alınır; yanıt/reply yazarak başlığı değiştirebilir).
+  5. Onaylandığında saatlik kuyruğa (`10:00–00:00`) eklemek; `/hemen` ile atıldıysa onaylandığı döngüde anında `@kirvemya`'da yayınlamak. Reddedildiğinde iptal etmek.
 - **Kapsam Dışı (Non-Goals):** Ücretli scraper/proxy abonelikleri, Cloudflare servisleri.
 - **Kaçınılacaklar (Anti-Goals):** Yapay zeka kokan resmi cümleler, hashtag/emoji dolgusu (`#keşfet`), onaylanmamış yapay zeka başlığının kendi kendine Instagram'da yayınlanması.
 
