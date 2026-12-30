@@ -155,3 +155,49 @@ test("refreshInstagramToken exchanges long-lived token via ig_refresh_token", as
   const refreshed = await refreshInstagramToken("IGAA_OLD", mockFetch);
   assert.equal(refreshed.access_token, "IGAA_NEW");
 });
+
+test("publishReelToInstagram routes EAA Unified Login tokens to graph.facebook.com", async () => {
+  const seenUrls = [];
+  const mockFetch = async (url, opts = {}) => {
+    const u = String(url);
+    seenUrls.push(u);
+    if (u.endsWith("/17841472244010011/media") && opts.method === "POST") {
+      return { ok: true, json: async () => ({ id: "cont_eaa" }) };
+    }
+    if (u.includes("/cont_eaa?")) {
+      return { ok: true, json: async () => ({ status_code: "FINISHED" }) };
+    }
+    if (u.endsWith("/17841472244010011/media_publish") && opts.method === "POST") {
+      return { ok: true, json: async () => ({ id: "media_eaa" }) };
+    }
+    if (u.includes("/media_eaa?")) {
+      return { ok: true, json: async () => ({ permalink: "https://www.instagram.com/reel/EAA123/" }) };
+    }
+    throw new Error(`Unexpected URL: ${u}`);
+  };
+
+  const out = await publishReelToInstagram({
+    igUserId: "17841472244010011",
+    accessToken: "EAA9STF_UNIFIED_SUAT_TOKEN",
+    videoUrl: "https://github.com/farukkose345678-png/kirvemya-oto/releases/download/temp/reel.mp4",
+    caption: "Kirvem ya #keşfet",
+    fetchImpl: mockFetch,
+    pollIntervalMs: 5,
+    maxWaitMs: 200,
+  });
+
+  assert.equal(out.permalink, "https://www.instagram.com/reel/EAA123/");
+  assert.ok(seenUrls.every((u) => u.startsWith("https://graph.facebook.com/v21.0/")));
+});
+
+test("refreshInstagramToken skips ig_refresh_token for permanent EAA Unified Login tokens", async () => {
+  let called = false;
+  const mockFetch = async () => {
+    called = true;
+    throw new Error("Should not call graph.instagram.com for EAA System User token");
+  };
+
+  const refreshed = await refreshInstagramToken("EAA9STF_UNIFIED_SUAT_TOKEN", mockFetch);
+  assert.equal(called, false);
+  assert.equal(refreshed.access_token, "EAA9STF_UNIFIED_SUAT_TOKEN");
+});

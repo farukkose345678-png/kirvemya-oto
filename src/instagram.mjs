@@ -1,4 +1,13 @@
-const IG_API_BASE = "https://graph.instagram.com/v21.0";
+const IG_GRAPH_BASE = "https://graph.instagram.com/v21.0";
+const FB_GRAPH_BASE = "https://graph.facebook.com/v21.0";
+
+function isUnifiedFacebookToken(accessToken) {
+  return String(accessToken || "").trim().startsWith("EAA");
+}
+
+function resolveGraphApiBase(accessToken) {
+  return isUnifiedFacebookToken(accessToken) ? FB_GRAPH_BASE : IG_GRAPH_BASE;
+}
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -13,6 +22,7 @@ export async function publishReelToInstagram({
   pollIntervalMs = 5000,
   maxWaitMs = 150000,
 }) {
+  const apiBase = resolveGraphApiBase(accessToken);
   const safeCaption = String(caption || "").slice(0, 2200);
   const createParams = new URLSearchParams({
     media_type: "REELS",
@@ -22,7 +32,7 @@ export async function publishReelToInstagram({
     access_token: accessToken,
   });
 
-  const createRes = await fetchImpl(`${IG_API_BASE}/${igUserId}/media`, {
+  const createRes = await fetchImpl(`${apiBase}/${igUserId}/media`, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: createParams.toString(),
@@ -39,7 +49,7 @@ export async function publishReelToInstagram({
   let ready = false;
   while (Date.now() <= deadline) {
     const statusRes = await fetchImpl(
-      `${IG_API_BASE}/${containerId}?fields=status_code,status&access_token=${encodeURIComponent(accessToken)}`
+      `${apiBase}/${containerId}?fields=status_code,status&access_token=${encodeURIComponent(accessToken)}`
     );
 
     if (statusRes.status >= 500) {
@@ -83,7 +93,7 @@ export async function publishReelToInstagram({
     creation_id: containerId,
     access_token: accessToken,
   });
-  const pubRes = await fetchImpl(`${IG_API_BASE}/${igUserId}/media_publish`, {
+  const pubRes = await fetchImpl(`${apiBase}/${igUserId}/media_publish`, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: pubParams.toString(),
@@ -98,7 +108,7 @@ export async function publishReelToInstagram({
   let permalink = null;
   try {
     const linkRes = await fetchImpl(
-      `${IG_API_BASE}/${pubData.id}?fields=permalink&access_token=${encodeURIComponent(accessToken)}`
+      `${apiBase}/${pubData.id}?fields=permalink&access_token=${encodeURIComponent(accessToken)}`
     );
     if (linkRes.ok) {
       const linkData = await linkRes.json();
@@ -116,6 +126,12 @@ export async function publishReelToInstagram({
 }
 
 export async function refreshInstagramToken(accessToken, fetchImpl = fetch) {
+  if (isUnifiedFacebookToken(accessToken)) {
+    return {
+      access_token: accessToken,
+      expires_in: 0,
+    };
+  }
   const url =
     `https://graph.instagram.com/refresh_access_token?grant_type=ig_refresh_token` +
     `&access_token=${encodeURIComponent(accessToken)}`;
