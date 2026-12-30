@@ -6,16 +6,25 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { parseTelegramCommand, fetchTweetMedia } from "./tweet-parser.mjs";
-import { renderKirvemyaReel } from "./renderer.mjs";
+import {
+  fetchInstagramReelMedia,
+  parseUserNoteIntent,
+  sanitizeIgUsername,
+} from "./ig-source.mjs";
+import { generateKirvemyaCaptions } from "./gemini-captioner.mjs";
+import { renderKirvemyaReel, downloadBinary } from "./renderer.mjs";
 import { loadState, saveState } from "./gist-state.mjs";
 import {
   pollOwnerUpdates,
   sendTelegramMessage,
   sendTelegramVideo,
+  answerTelegramCallbackQuery,
+  downloadTelegramFile,
 } from "./telegram.mjs";
 import {
   publishReelToInstagram,
   refreshInstagramToken,
+  buildInstagramReelCaption,
 } from "./instagram.mjs";
 
 function hashFingerprint(secret) {
@@ -98,21 +107,91 @@ export async function deleteEphemeralReleaseVideo({
   }
 }
 
+function buildApprovalMessageAndKeyboard({
+  approvalId,
+  options,
+  tagUsername,
+  tagRequestedButMissing,
+  immediate,
+}) {
+  const lines = [
+    `🎬 Onay Bekliyor ${immediate ? "(Onaylanınca HEMEN paylaşılacak)" : "(Onaylanınca saatlik kuyruğa girecek)"}`,
+  ];
+
+  if (tagUsername) {
+    lines.push(`👤 Etiketlenecek Hesap: @${tagUsername}`);
+  } else if (tagRequestedButMissing) {
+    lines.push(
+      `⚠️ Hesap adı otomatik okunamadı (bu mesaja "@kullaniciadi etiketle" diye yanıt verebilirsin)`
+    );
+  }
+
+  lines.push("");
+  if (options.length === 1) {
+    lines.push(`📝 Başlık:\n${options[0]}`);
+  } else if (options.length > 1) {
+    const emojis = ["1️⃣", "2️⃣", "3️⃣"];
+    options.forEach((opt, idx) => {
+      lines.push(`${emojis[idx] || `${idx + 1}.`} ${opt}`);
+    });
+  } else {
+    lines.push(
+      "📝 Başlık üretilemedi. Kendi başlığını yazmak için bu mesaja yanıt (reply) gönder."
+    );
+  }
+
+  lines.push("");
+  lines.push("💡 Kendi cümleni yazmak istersen bu mesaja yanıt (reply) verebilirsin.");
+
+  let inline_keyboard;
+  if (options.length === 1) {
+    inline_keyboard = [
+      [
+        { text: "✅ Onayla", callback_data: `ap:${approvalId}:0` },
+        { text: "❌ Reddet", callback_data: `ap:${approvalId}:reject` },
+      ],
+    ];
+  } else if (options.length > 1) {
+    inline_keyboard = [
+      options.map((_, idx) => ({
+        text: `✅ ${idx + 1}`,
+        callback_data: `ap:${approvalId}:${idx}`,
+      })),
+      [{ text: "❌ Reddet", callback_data: `ap:${approvalId}:reject` }],
+    ];
+  } else {
+    inline_keyboard = [
+      [{ text: "❌ Reddet", callback_data: `ap:${approvalId}:reject` }],
+    ];
+  }
+
+  return {
+    previewCaption: lines.join("\n"),
+    replyMarkup: { inline_keyboard },
+  };
+}
+
 const defaultDeps = {
   loadState,
   saveState,
   pollOwnerUpdates,
   sendTelegramMessage,
   sendTelegramVideo,
+  answerTelegramCallbackQuery,
+  downloadTelegramFile,
   fetchTweetMedia,
+  fetchInstagramReelMedia,
+  generateKirvemyaCaptions,
   renderKirvemyaReel,
+  downloadBinary,
   uploadEphemeralReleaseVideo,
   deleteEphemeralReleaseVideo,
   publishReelToInstagram,
   refreshInstagramToken,
 };
 
-export async function runCycle(config, deps = defaultDeps) {
+export async function runCycle(config, customDeps = defaultDeps) {
+  const deps = { ...defaultDeps, ...customDeps };
   const {
     botToken,
     allowedChatId,
@@ -121,12 +200,16 @@ export async function runCycle(config, deps = defaultDeps) {
     githubRepo = "",
     igUserId = "",
     igAccessToken = "",
+    geminiApiKey = "",
     postingHoursTR = DEFAULT_POSTING_HOURS_TR,
     forceDrainOne = false,
     now = new Date(),
   } = config;
 
   const state = await deps.loadState({ gistId, githubToken });
+  state.pendingApprovals = Array.isArray(state.pendingApprovals)
+    ? state.pendingApprovals
+    : [];
 
   // Detect new or rotated IG_ACCESS_TOKEN secret and seed without immediate <24h refresh
   if (igAccessToken) {
@@ -141,7 +224,7 @@ export async function runCycle(config, deps = defaultDeps) {
 
   const activeIgToken = state.igAccessToken || igAccessToken || "";
 
-  // 1. Weekly Instagram token refresh (with 24h backoff on errors so Telegram is never spammed)
+  // 1. Weekly Instagram token refresh (skipped automatically for permanent EAA Unified Login tokens)
   if (activeIgToken) {
     const lastRefresh = state.igTokenRefreshedAt
       ? new Date(state.igTokenRefreshedAt).getTime()
@@ -172,29 +255,159 @@ export async function runCycle(config, deps = defaultDeps) {
     }
   }
 
-  // 2. Poll incoming Telegram commands from owner
-  const { nextOffset, messages } = await deps.pollOwnerUpdates({
+  // 2. Poll incoming Telegram messages & inline button callbacks from owner
+  const polled = await deps.pollOwnerUpdates({
     botToken,
     allowedChatId,
     offset: state.telegramOffset,
   });
-  state.telegramOffset = nextOffset;
+  state.telegramOffset = polled.nextOffset;
+  const messages = polled.messages || [];
+  const callbacks = polled.callbacks || [];
 
   const immediateJobs = [];
 
+  const enqueueApprovedPending = async (pending, chosenCaption, overrideImmediate = false, overrideTag = undefined) => {
+    const finalTag = overrideTag !== undefined ? overrideTag : pending.tagUsername || null;
+    const isImmediate = Boolean(pending.immediate || overrideImmediate);
+    const job = {
+      tweetId: pending.sourceId,
+      tweetUrl: pending.sourceUrl,
+      sourceKind: pending.sourceKind,
+      telegramFileId: pending.telegramFileId || null,
+      videoUrl: pending.videoUrl || null,
+      customCaption: chosenCaption,
+      tagUsername: finalTag,
+      addedAt: now.toISOString(),
+      retries: 0,
+    };
+
+    if (isImmediate) {
+      immediateJobs.push(job);
+      await deps.sendTelegramMessage({
+        botToken,
+        chatId: allowedChatId,
+        text:
+          `⏳ Onaylandı! Şimdi hazırlanıp paylaşılıyor...\n📝 "${chosenCaption}"` +
+          (finalTag ? `\n👤 Etiket: @${finalTag}` : ""),
+      });
+    } else {
+      state.queue.push(job);
+      await deps.sendTelegramMessage({
+        botToken,
+        chatId: allowedChatId,
+        text:
+          `✅ Onaylandı ve kuyruğa eklendi! (Sıra: #${state.queue.length})\n📝 "${chosenCaption}"` +
+          (finalTag ? `\n👤 Etiket: @${finalTag}` : ""),
+      });
+    }
+  };
+
+  // 2a. Process inline button callbacks (Onay 1/2/3 or Reddet)
+  for (const cb of callbacks) {
+    const m = String(cb.data || "").match(/^ap:([A-Za-z0-9_-]+):(reject|\d+)$/);
+    if (!m) continue;
+    const [, approvalId, choice] = m;
+    const idx = state.pendingApprovals.findIndex(
+      (p) => p.approvalId === approvalId
+    );
+    if (idx === -1) {
+      await deps
+        .answerTelegramCallbackQuery({
+          botToken,
+          callbackQueryId: cb.callbackQueryId,
+          text: "Bu onay zaten işlendi.",
+        })
+        .catch(() => {});
+      continue;
+    }
+
+    const [pending] = state.pendingApprovals.splice(idx, 1);
+    if (choice === "reject") {
+      await deps
+        .answerTelegramCallbackQuery({
+          botToken,
+          callbackQueryId: cb.callbackQueryId,
+          text: "İptal edildi ❌",
+        })
+        .catch(() => {});
+      await deps.sendTelegramMessage({
+        botToken,
+        chatId: allowedChatId,
+        text: "❌ Video reddedildi, paylaşılmayacak.",
+      });
+      continue;
+    }
+
+    const optIdx = Number(choice);
+    const chosenCaption = pending.options?.[optIdx] ?? pending.options?.[0] ?? "";
+    await deps
+      .answerTelegramCallbackQuery({
+        botToken,
+        callbackQueryId: cb.callbackQueryId,
+        text: "Onaylandı ✅",
+      })
+      .catch(() => {});
+    await enqueueApprovedPending(pending, chosenCaption);
+  }
+
+  // 2b. Process incoming text/video messages
   for (const msg of messages) {
-    const cmd = parseTelegramCommand(msg.text);
+    const cmd = parseTelegramCommand(msg.text, {
+      telegramVideoFileId: msg.telegramVideoFileId,
+      telegramFileUniqueId: msg.telegramFileUniqueId,
+      replyToMessageId: msg.replyToMessageId,
+    });
+
     if (!cmd) {
       await deps.sendTelegramMessage({
         botToken,
         chatId: allowedChatId,
         text:
-          "Kanka geçerli bir X/Twitter video linki göremedim.\n\n" +
-          "• Sıraya eklemek için: X linkini gönder (istersen alt satıra kendi başlığını yaz)\n" +
-          "• Hemen hazırlayıp paylaşmak için: /hemen <x_linki>\n" +
-          "• Kuyruğu görmek için: /kuyruk\n" +
-          "• Durum için: /durum",
+          "Kanka geçerli bir X/Instagram video linki veya MP4 video göremedim.\n\n" +
+          "• X veya Instagram Reels linki at (veya direkt videoyu ilet)\n" +
+          "• Influencer'ı etiketlemek için alt satıra: etiketle\n" +
+          "• Hemen paylaşmak için: /hemen <link>\n" +
+          "• Kuyruk için: /kuyruk | Durum için: /durum",
       });
+      continue;
+    }
+
+    if (cmd.kind === "approval_reply") {
+      const idx = state.pendingApprovals.findIndex(
+        (p) => Number(p.previewMessageId) === Number(cmd.replyToMessageId)
+      );
+      if (idx === -1) {
+        await deps.sendTelegramMessage({
+          botToken,
+          chatId: allowedChatId,
+          text: "⚠️ Yanıtladığın onay kartı zaten tamamlanmış veya bulunamadı.",
+        });
+        continue;
+      }
+      const [pending] = state.pendingApprovals.splice(idx, 1);
+      if (/^\/?(?:iptal|red|reddet)$/i.test(cmd.customCaption.trim())) {
+        await deps.sendTelegramMessage({
+          botToken,
+          chatId: allowedChatId,
+          text: "❌ Video reddedildi, paylaşılmayacak.",
+        });
+        continue;
+      }
+      const replyIntent = parseUserNoteIntent(cmd.customCaption);
+      const chosenCaption =
+        replyIntent.customCaption || pending.options?.[0] || "";
+      const nextTag =
+        replyIntent.explicitTagUsername ||
+        (replyIntent.tagAuthor
+          ? pending.authorUsername || pending.tagUsername
+          : pending.tagUsername);
+      await enqueueApprovedPending(
+        pending,
+        chosenCaption,
+        replyIntent.immediate,
+        nextTag
+      );
       continue;
     }
 
@@ -204,33 +417,42 @@ export async function runCycle(config, deps = defaultDeps) {
         chatId: allowedChatId,
         text:
           "🎬 @Kirvemya Bulut Otomasyonu Hazır!\n\n" +
-          "• X video linki at → Kuyruğa ekler, saatinde otomatik paylaşır.\n" +
-          "• Linkin alt satırına yazı yazarsan tweet başlığı olarak onu kullanır.\n" +
-          "• /hemen <x_linki> → Beklemeden hemen üretir ve paylaşır.\n" +
-          "• /kuyruk → Sırada bekleyen videoları gösterir.\n" +
-          "• /aciklama <metin> → Reels açıklamasını günceller.\n" +
+          "• X video linki at → Kuyruğa ekler, her saat başı (10:00–00:00) otomatik paylaşır.\n" +
+          "• Instagram Reels linki veya direkt MP4 video at → @kirvemya dilinde 3 başlık önerir ve Onay/Red sorar.\n" +
+          "• Alt satıra 'etiketle' yazarsan video sahibini Instagram'da otomatik etiketler.\n" +
+          "• /hemen <link> → Saat beklemeden hemen paylaşır.\n" +
+          "• /kuyruk → Bekleyen videoları gösterir.\n" +
           "• /durum → Sistem durumunu gösterir.",
       });
       continue;
     }
 
     if (cmd.kind === "queue") {
-      if (state.queue.length === 0) {
+      if (state.queue.length === 0 && state.pendingApprovals.length === 0) {
         await deps.sendTelegramMessage({
           botToken,
           chatId: allowedChatId,
-          text: "📭 Kuyrukta bekleyen video yok.",
+          text: "📭 Kuyrukta veya onay bekleyen video yok.",
         });
       } else {
-        const lines = state.queue.map(
-          (item, idx) =>
-            `${idx + 1}. ${item.tweetUrl}` +
-            (item.customCaption ? ` ("${item.customCaption}")` : "")
-        );
+        const lines = [];
+        if (state.queue.length > 0) {
+          lines.push(`📋 Kuyruktaki Videolar (${state.queue.length}):`);
+          state.queue.forEach((item, idx) => {
+            lines.push(
+              `${idx + 1}. ${item.tweetUrl}` +
+                (item.customCaption ? ` ("${item.customCaption}")` : "") +
+                (item.tagUsername ? ` [@${item.tagUsername}]` : "")
+            );
+          });
+        }
+        if (state.pendingApprovals.length > 0) {
+          lines.push(`\n⏳ Onay Bekleyenler: ${state.pendingApprovals.length} video`);
+        }
         await deps.sendTelegramMessage({
           botToken,
           chatId: allowedChatId,
-          text: `📋 Kuyruktaki Videolar (${state.queue.length}):\n` + lines.join("\n"),
+          text: lines.join("\n"),
         });
       }
       continue;
@@ -244,8 +466,9 @@ export async function runCycle(config, deps = defaultDeps) {
         text:
           `📊 @Kirvemya Durum:\n` +
           `• Kuyrukta bekleyen: ${state.queue.length} video\n` +
+          `• Onay bekleyen: ${state.pendingApprovals.length} video\n` +
           `• Toplam paylaşılan: ${state.postedIds.length} video\n` +
-          `• Instagram Otomatik Reels: ${igMode ? "Aktif ✅" : "Henüz bağlanmadı (Telegram'a hazır MP4 atılır)"}\n` +
+          `• Instagram Otomatik Reels: ${igMode ? "Aktif ✅" : "Henüz bağlanmadı"}\n` +
           `• Paylaşım saatleri (TR): ${postingHoursTR.map((h) => `${h}:00`).join(", ")}\n` +
           `• Reels açıklaması: ${state.reelCaption || "Posttaki metnin birebir aynısı (etiketsiz)"}`,
       });
@@ -257,14 +480,15 @@ export async function runCycle(config, deps = defaultDeps) {
         await deps.sendTelegramMessage({
           botToken,
           chatId: allowedChatId,
-          text: `Mevcut Reels açıklaması:\n${state.reelCaption}`,
+          text: `Mevcut Reels açıklaması:\n${state.reelCaption || "Posttaki metnin birebir aynısı"}`,
         });
       } else {
-        state.reelCaption = cmd.reelCaption;
+        state.reelCaption =
+          cmd.reelCaption.toLowerCase() === "sifirla" ? "" : cmd.reelCaption;
         await deps.sendTelegramMessage({
           botToken,
           chatId: allowedChatId,
-          text: `✅ Reels açıklaması güncellendi:\n${state.reelCaption}`,
+          text: `✅ Reels açıklaması güncellendi:\n${state.reelCaption || "Posttaki metnin birebir aynısı"}`,
         });
       }
       continue;
@@ -274,7 +498,8 @@ export async function runCycle(config, deps = defaultDeps) {
       const alreadyDone =
         state.postedIds.includes(cmd.tweetId) ||
         state.queue.some((q) => q.tweetId === cmd.tweetId) ||
-        immediateJobs.some((j) => j.tweetId === cmd.tweetId);
+        immediateJobs.some((j) => j.tweetId === cmd.tweetId) ||
+        state.pendingApprovals.some((p) => p.sourceId === cmd.tweetId);
 
       if (alreadyDone && !cmd.force) {
         await deps.sendTelegramMessage({
@@ -287,10 +512,106 @@ export async function runCycle(config, deps = defaultDeps) {
         continue;
       }
 
+      if (cmd.requireApproval) {
+        const stageRawPath = path.join(
+          os.tmpdir(),
+          `kirvemya_stage_${cmd.tweetId}_${Date.now()}.mp4`
+        );
+        try {
+          let authorUsername = null;
+          let videoUrl = null;
+          let defaultXCaption = null;
+
+          if (cmd.sourceKind === "instagram") {
+            const igMedia = await deps.fetchInstagramReelMedia(cmd.shortcode);
+            authorUsername = igMedia.authorUsername;
+            videoUrl = igMedia.videoUrl;
+            await deps.downloadBinary(videoUrl, stageRawPath);
+          } else if (cmd.sourceKind === "telegram_video") {
+            await deps.downloadTelegramFile({
+              botToken,
+              fileId: cmd.telegramVideoFileId,
+              destPath: stageRawPath,
+            });
+          } else {
+            const xMedia = await deps.fetchTweetMedia(cmd.tweetId);
+            authorUsername = sanitizeIgUsername(xMedia.author);
+            videoUrl = xMedia.videoUrl;
+            defaultXCaption = xMedia.text;
+            await deps.downloadBinary(videoUrl, stageRawPath);
+          }
+
+          const tagUsername =
+            cmd.explicitTagUsername ||
+            (cmd.tagAuthor ? sanitizeIgUsername(authorUsername) : null);
+
+          let options = [];
+          if (cmd.customCaption) {
+            options = [cmd.customCaption];
+          } else if (defaultXCaption) {
+            options = [defaultXCaption];
+          } else if (geminiApiKey) {
+            options = await deps.generateKirvemyaCaptions({
+              mp4Path: stageRawPath,
+              apiKey: geminiApiKey,
+            });
+          }
+
+          const approvalId = crypto.randomBytes(4).toString("hex");
+          const { previewCaption, replyMarkup } = buildApprovalMessageAndKeyboard({
+            approvalId,
+            options,
+            tagUsername,
+            tagRequestedButMissing: Boolean(cmd.tagAuthor && !tagUsername),
+            immediate: Boolean(cmd.immediate),
+          });
+
+          const sent = await deps.sendTelegramVideo({
+            botToken,
+            chatId: allowedChatId,
+            mp4Path: stageRawPath,
+            caption: previewCaption,
+            replyMarkup,
+          });
+
+          state.pendingApprovals.push({
+            approvalId,
+            sourceId: cmd.tweetId,
+            sourceUrl: cmd.tweetUrl,
+            sourceKind: cmd.sourceKind || "instagram",
+            telegramFileId:
+              sent?.videoFileId || cmd.telegramVideoFileId || null,
+            videoUrl,
+            authorUsername: sanitizeIgUsername(authorUsername),
+            options,
+            tagUsername,
+            immediate: Boolean(cmd.immediate),
+            previewMessageId: sent?.messageId || null,
+            createdAt: now.toISOString(),
+          });
+        } catch (err) {
+          await deps.sendTelegramMessage({
+            botToken,
+            chatId: allowedChatId,
+            text: `❌ Video önizlemesi hazırlanamadı (${cmd.tweetId}): ${err.message}`,
+          });
+        } finally {
+          try {
+            if (fs.existsSync(stageRawPath)) fs.unlinkSync(stageRawPath);
+          } catch {
+            // ignore
+          }
+        }
+        continue;
+      }
+
       const job = {
         tweetId: cmd.tweetId,
         tweetUrl: cmd.tweetUrl,
+        sourceKind: cmd.sourceKind || "x",
         customCaption: cmd.customCaption,
+        tagAuthor: Boolean(cmd.tagAuthor),
+        explicitTagUsername: cmd.explicitTagUsername || null,
         addedAt: now.toISOString(),
         retries: 0,
       };
@@ -336,24 +657,56 @@ export async function runCycle(config, deps = defaultDeps) {
       os.tmpdir(),
       `kirvemya_${job.tweetId}_${Date.now()}.mp4`
     );
+    const localInputPath = path.join(
+      os.tmpdir(),
+      `kirvemya_src_${job.tweetId}_${Date.now()}.mp4`
+    );
     let igPublishedOk = false;
     let igPermalink = null;
 
     try {
-      const media = await deps.fetchTweetMedia(job.tweetId);
-      const captionText =
-        job.customCaption !== null && job.customCaption !== undefined
-          ? job.customCaption
-          : media.text;
+      let captionText = job.customCaption;
+      let renderVideoUrl = job.videoUrl || null;
+      let renderVideoPath = null;
+      let effectiveTagUsername =
+        job.tagUsername || job.explicitTagUsername || null;
+
+      if (job.telegramFileId) {
+        await deps.downloadTelegramFile({
+          botToken,
+          fileId: job.telegramFileId,
+          destPath: localInputPath,
+        });
+        renderVideoPath = localInputPath;
+      } else if (job.sourceKind === "instagram" && renderVideoUrl) {
+        // already have direct videoUrl
+      } else {
+        const media = await deps.fetchTweetMedia(job.tweetId);
+        renderVideoUrl = media.videoUrl;
+        if (captionText === null || captionText === undefined) {
+          captionText = media.text;
+        }
+        if (!effectiveTagUsername && job.tagAuthor) {
+          effectiveTagUsername = sanitizeIgUsername(media.author);
+        }
+      }
+
+      captionText = captionText ?? "";
 
       const rendered = await deps.renderKirvemyaReel({
         tweetId: job.tweetId,
         captionText,
-        videoUrl: media.videoUrl,
+        videoUrl: renderVideoUrl,
+        videoPath: renderVideoPath,
         outputMp4Path: outPath,
       });
 
       const currentIgToken = state.igAccessToken || igAccessToken;
+      const baseReelCaption = state.reelCaption || captionText;
+      const finalIgCaption = buildInstagramReelCaption(
+        baseReelCaption,
+        effectiveTagUsername
+      );
 
       if (currentIgToken && igUserId && githubRepo) {
         const tag = `temp-reel-${job.tweetId}-${crypto.randomBytes(3).toString("hex")}`;
@@ -368,7 +721,8 @@ export async function runCycle(config, deps = defaultDeps) {
             igUserId,
             accessToken: currentIgToken,
             videoUrl: publicVideoUrl,
-            caption: state.reelCaption || captionText,
+            caption: finalIgCaption,
+            tagUsername: effectiveTagUsername,
           });
           igPublishedOk = true;
           igPermalink = published.permalink || `Media ID: ${published.mediaId}`;
@@ -388,7 +742,8 @@ export async function runCycle(config, deps = defaultDeps) {
       }
 
       const tgCaption = igPermalink
-        ? `🎬 Instagram Reels olarak paylaşıldı! ✅\n🔗 ${igPermalink}`
+        ? `🎬 Instagram Reels olarak paylaşıldı! ✅\n🔗 ${igPermalink}` +
+          (effectiveTagUsername ? `\n👤 Etiketlendi: @${effectiveTagUsername}` : "")
         : `🎬 @Kirvemya 1080p Reels videon hazır! ✅\n📝 "${captionText}"`;
 
       try {
@@ -415,7 +770,6 @@ export async function runCycle(config, deps = defaultDeps) {
       }
       await deps.saveState({ gistId, githubToken, state });
     } catch (err) {
-      // Re-queue once if a scheduled queue job hit a transient download/API error before IG publish
       if (job.fromQueue && !igPublishedOk && (job.retries || 0) < 1) {
         state.queue.unshift({ ...job, retries: (job.retries || 0) + 1 });
       }
@@ -426,12 +780,12 @@ export async function runCycle(config, deps = defaultDeps) {
       });
       await deps.saveState({ gistId, githubToken, state });
     } finally {
-      try {
-        if (fs.existsSync(outPath)) {
-          fs.unlinkSync(outPath);
+      for (const p of [outPath, localInputPath]) {
+        try {
+          if (fs.existsSync(p)) fs.unlinkSync(p);
+        } catch {
+          // ignore cleanup error
         }
-      } catch {
-        // ignore cleanup error
       }
     }
   }
@@ -459,6 +813,7 @@ if (isMain) {
     githubRepo: process.env.GITHUB_REPOSITORY || "",
     igUserId: process.env.IG_USER_ID || "",
     igAccessToken: process.env.IG_ACCESS_TOKEN || "",
+    geminiApiKey: process.env.GEMINI_API_KEY || "",
     postingHoursTR:
       postingHoursTR.length > 0 ? postingHoursTR : DEFAULT_POSTING_HOURS_TR,
     forceDrainOne: process.env.FORCE_DRAIN_ONE === "true",

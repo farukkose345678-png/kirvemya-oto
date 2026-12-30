@@ -5,6 +5,7 @@ export function defaultState() {
     telegramOffset: 0,
     queue: [],
     postedIds: [],
+    pendingApprovals: [],
     reelCaption: "",
     igAccessToken: null,
     igSecretFingerprint: null,
@@ -33,11 +34,14 @@ export async function loadState({ gistId, githubToken, fetchImpl = fetch }) {
 }
 
 export async function saveState({ gistId, githubToken, state, fetchImpl = fetch }) {
-  // Keep postedIds bounded to most recent 2,000 IDs so Gist stays compact
+  // Keep postedIds bounded to most recent 2,000 IDs and pendingApprovals to 50 so Gist stays compact
   const boundedState = {
     ...state,
     postedIds: Array.isArray(state.postedIds)
       ? state.postedIds.slice(-2000)
+      : [],
+    pendingApprovals: Array.isArray(state.pendingApprovals)
+      ? state.pendingApprovals.slice(-50)
       : [],
   };
 
