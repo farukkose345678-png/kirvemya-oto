@@ -22,9 +22,13 @@ function hashFingerprint(secret) {
   return crypto.createHash("sha256").update(String(secret)).digest("hex").slice(0, 16);
 }
 
+export const DEFAULT_POSTING_HOURS_TR = [
+  10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 0,
+];
+
 export function checkScheduledPostingSlot(
   now,
-  postingHoursTR = [13, 18, 22],
+  postingHoursTR = DEFAULT_POSTING_HOURS_TR,
   lastScheduledSlotKey = null
 ) {
   const trTime = new Date(now.getTime() + 3 * 3600 * 1000);
@@ -117,7 +121,7 @@ export async function runCycle(config, deps = defaultDeps) {
     githubRepo = "",
     igUserId = "",
     igAccessToken = "",
-    postingHoursTR = [13, 18, 22],
+    postingHoursTR = DEFAULT_POSTING_HOURS_TR,
     forceDrainOne = false,
     now = new Date(),
   } = config;
@@ -438,7 +442,8 @@ const isMain =
   path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 
 if (isMain) {
-  const hoursRaw = process.env.POSTING_HOURS_TR || "13,18,22";
+  const hoursRaw =
+    process.env.POSTING_HOURS_TR || DEFAULT_POSTING_HOURS_TR.join(",");
   const postingHoursTR = hoursRaw
     .split(",")
     .map((s) => s.trim())
@@ -454,7 +459,8 @@ if (isMain) {
     githubRepo: process.env.GITHUB_REPOSITORY || "",
     igUserId: process.env.IG_USER_ID || "",
     igAccessToken: process.env.IG_ACCESS_TOKEN || "",
-    postingHoursTR: postingHoursTR.length > 0 ? postingHoursTR : [13, 18, 22],
+    postingHoursTR:
+      postingHoursTR.length > 0 ? postingHoursTR : DEFAULT_POSTING_HOURS_TR,
     forceDrainOne: process.env.FORCE_DRAIN_ONE === "true",
   }).catch((err) => {
     console.error("Kritik döngü hatası:", err);

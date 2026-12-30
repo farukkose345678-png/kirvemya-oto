@@ -191,3 +191,21 @@ test("checkScheduledPostingSlot matches Turkey UTC+3 hours within first 25 minut
     null
   );
 });
+
+test("default checkScheduledPostingSlot supports 15 high-volume daily slots (10:00 through 00:00 TR) and skips night hours", () => {
+  // 16:05 TR (13:05 UTC) should trigger by default
+  assert.equal(
+    checkScheduledPostingSlot(new Date("2026-12-30T13:05:00Z")),
+    "2026-12-30-16"
+  );
+  // 00:10 TR (21:10 UTC previous day) should trigger by default
+  assert.equal(
+    checkScheduledPostingSlot(new Date("2026-12-30T21:10:00Z")),
+    "2026-12-31-00"
+  );
+  // 04:10 TR (01:10 UTC) should NOT trigger by default
+  assert.equal(
+    checkScheduledPostingSlot(new Date("2026-12-30T01:10:00Z")),
+    null
+  );
+});
