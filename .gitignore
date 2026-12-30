@@ -1,0 +1,10 @@
+node_modules/
+.superpowers/
+.tmp/
+tmp/
+*.mp4
+overlay.png
+overlay_render.html
+timer_frames/
+.chrome_headless_profile/
+.env
