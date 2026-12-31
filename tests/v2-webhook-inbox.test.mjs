@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   defaultState,
+  saveState,
   loadInboxUpdates,
   clearInboxFiles,
 } from "../src/gist-state.mjs";
@@ -139,4 +140,34 @@ test("runCycle drains multiple rapid-fire webhook inbox updates in order, dedupl
     "inbox_500.json",
     "inbox_501.json",
   ]);
+});
+
+test("saveState and clearInboxFiles retry transient GitHub Gist HTTP 409 Conflict from concurrent webhook PATCHes", async () => {
+  let saveCalls = 0;
+  await saveState({
+    gistId: "g1",
+    githubToken: "tok",
+    state: defaultState(),
+    retryDelayMs: 5,
+    fetchImpl: async () => {
+      saveCalls++;
+      if (saveCalls < 3) return { ok: false, status: 409 };
+      return { ok: true, status: 200, json: async () => ({}) };
+    },
+  });
+  assert.equal(saveCalls, 3);
+
+  let clearCalls = 0;
+  await clearInboxFiles({
+    gistId: "g1",
+    githubToken: "tok",
+    filenames: ["inbox_476262691.json"],
+    retryDelayMs: 5,
+    fetchImpl: async () => {
+      clearCalls++;
+      if (clearCalls < 2) return { ok: false, status: 409 };
+      return { ok: true, status: 200, json: async () => ({}) };
+    },
+  });
+  assert.equal(clearCalls, 2);
 });
