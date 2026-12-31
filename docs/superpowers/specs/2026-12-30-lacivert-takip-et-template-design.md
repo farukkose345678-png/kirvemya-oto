@@ -9,7 +9,7 @@ Beyaz (`#FCFCFC`) arka planlı ve sağ üstte `X.com` yazan şablon gece karanl�
   - Beyaz şablon modunu ve sağ üstteki `X.com` logosunu tamamen kaldırmak.
   - Sağ üste **3 noktasız** beyaz (`#FFFFFF`) dolgulu, koyu (`#0F1419`) kalın yazılı **`Takip et`** hap butonu yerleştirmek.
   - Üstteki tweet metnini `#FFFFFF` kalın (`700` Chirp) fontla çizmek ve satır kırmayı `700` ağırlıkla ölçmek.
-  - Dikey (`9:16`) videolarda video kartının tam genişliği (`884px`) koruyarak `1464px` yüksekliğe kadar büyümesini ve görüntüyü sündürmeden (`force_original_aspect_ratio=increase` + `crop`) doldurmasını sağlamak; çok satırlı uzun metinlerde toplam yüksekliğin `1920px` tuvali aşmamasını korumak.
+  - Dikey (`9:16` ve daha uzun) videolarda video kartının tam genişliği (`884px`) koruyarak Instagram Reels güvenli alanına (`startY >= 270`, `vidBottom <= 1630`, `maxVidH = 1080px`) göre dikey merkezden kırpılmasını (`force_original_aspect_ratio=increase` + `force_divisible_by=2` + `crop=884:vidH`) sağlamak; böylece üstteki `Takip et` butonunun sağ üst Instagram ikonuyla ve alttaki sayaç/hoparlörün `@kirvemya` profil/açıklama katmanıyla asla çakışmamasını garanti etmek.
 - **Kapsam Dışı / Anti-Hedefler:**
   - Beyaz mod veya tema seçme komutu eklenmeyecek.
   - `Takip et` butonunun yanına `•••` üç nokta eklenmeyecek.

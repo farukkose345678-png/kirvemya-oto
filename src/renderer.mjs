@@ -83,8 +83,8 @@ export function computeLayoutBounds({
   const captionLineHeight = 47;
   const gapAvatarToText = lineCount > 0 ? 36 : 0;
   const gapTextToVideo = 32;
-  const topMinMargin = 168;
-  const bottomMinMargin = 66;
+  const topMinMargin = 270;
+  const bottomMinMargin = 290;
 
   const textBlockHeight = lineCount * captionLineHeight;
   const headerPlusText =
@@ -95,17 +95,15 @@ export function computeLayoutBounds({
     H - topMinMargin - bottomMinMargin - headerPlusText
   );
   const maxVidW = 884;
-  const maxVidH = Math.floor(Math.min(1464, maxAvailableVidH) / 2) * 2;
+  const maxVidH = Math.floor(Math.min(1080, maxAvailableVidH) / 2) * 2;
   const aspect = srcWidth / srcHeight;
 
-  let vidW = maxVidW;
+  const vidW = maxVidW;
   let vidH = Math.round(vidW / aspect);
   if (vidH > maxVidH) {
+    // Tall vertical videos stay full 884px card width and center-crop height to IG Reels safe zone
     vidH = maxVidH;
-    // Allow up to 15% overscan cover so 9:16 Reels fill the full 884px card width
-    vidW = Math.min(maxVidW, Math.round(vidH * aspect * 1.15));
   }
-  vidW = Math.max(2, Math.round(vidW / 2) * 2);
   vidH = Math.max(2, Math.round(vidH / 2) * 2);
 
   const totalBlockHeight = headerPlusText + vidH;

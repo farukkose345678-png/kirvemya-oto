@@ -16,20 +16,32 @@ test("THEME_BG_HEX is permanently #141C28 and white mode is removed", () => {
   assert.equal(THEME_BG_HEX, "#141C28");
 });
 
-test("computeLayoutBounds expands 9:16 vertical videos to full 884px width and >=1400px height while keeping landscape and long-caption bounds safe", () => {
-  // 1. Vertical 9:16 video with 2-line caption -> full 884 width and >=1400 height (like DX-Qd6LM0RK)
-  const vert = computeLayoutBounds({
+test("computeLayoutBounds center-crops tall 9:16+ videos inside Instagram Reels safe zone (startY >= 270, bottom <= 1630, full 884px width)", () => {
+  // 1. Tall 9:16 video with 1-line caption (like 'Clash Royale 7 kat iksir modu') -> full 884 width, cropped to 1080 height inside IG safe zone
+  const vert1 = computeLayoutBounds({
     srcWidth: 720,
     srcHeight: 1280,
+    lineCount: 1,
+  });
+  assert.equal(vert1.vidW, 884);
+  assert.equal(vert1.vidH, 1080);
+  assert.ok(vert1.startY >= 270, `Expected startY >= 270 to clear IG top-right UI, got ${vert1.startY}`);
+  assert.ok(vert1.vidY + vert1.vidH <= 1630, `Expected bottom <= 1630 to clear IG bottom profile/caption UI, got ${vert1.vidY + vert1.vidH}`);
+  assert.equal(vert1.vidW % 2, 0);
+  assert.equal(vert1.vidH % 2, 0);
+
+  // 2. Ultra-tall 9:19.5 mobile screen-recording with 2-line caption -> still full 884 width and safe bottom <= 1630
+  const ultraTall = computeLayoutBounds({
+    srcWidth: 720,
+    srcHeight: 1560,
     lineCount: 2,
   });
-  assert.equal(vert.vidW, 884);
-  assert.ok(vert.vidH >= 1400 && vert.vidH <= 1464, `Expected vidH in [1400, 1464], got ${vert.vidH}`);
-  assert.ok(vert.vidY + vert.vidH <= 1860, `Expected bottom <= 1860, got ${vert.vidY + vert.vidH}`);
-  assert.equal(vert.vidW % 2, 0);
-  assert.equal(vert.vidH % 2, 0);
+  assert.equal(ultraTall.vidW, 884);
+  assert.equal(ultraTall.vidH, 1080);
+  assert.ok(ultraTall.startY >= 270);
+  assert.ok(ultraTall.vidY + ultraTall.vidH <= 1630);
 
-  // 2. Landscape 16:9 video -> 884x498 uncropped, optically centered
+  // 3. Landscape 16:9 video -> 884x498 uncropped, optically centered inside safe zone
   const land = computeLayoutBounds({
     srcWidth: 1280,
     srcHeight: 720,
@@ -37,19 +49,18 @@ test("computeLayoutBounds expands 9:16 vertical videos to full 884px width and >
   });
   assert.equal(land.vidW, 884);
   assert.equal(land.vidH, 498);
+  assert.ok(land.startY >= 270);
+  assert.ok(land.vidY + land.vidH <= 1630);
 
-  // 3. Long 10-line caption on vertical 9:16 video -> bounds overscan crop <= 16% and fits canvas
+  // 4. Long 10-line caption on vertical 9:16 video -> crops height further so bottom still never exceeds 1630
   const longVert = computeLayoutBounds({
     srcWidth: 720,
     srcHeight: 1280,
     lineCount: 10,
   });
-  const naturalHeightAtVidW = longVert.vidW / (720 / 1280);
-  assert.ok(
-    naturalHeightAtVidW / longVert.vidH <= 1.16,
-    `Expected overscan <= 1.16, got ${naturalHeightAtVidW / longVert.vidH}`
-  );
-  assert.ok(longVert.vidY + longVert.vidH <= 1860);
+  assert.equal(longVert.vidW, 884);
+  assert.ok(longVert.startY >= 270);
+  assert.ok(longVert.vidY + longVert.vidH <= 1630, `Expected bottom <= 1630, got ${longVert.vidY + longVert.vidH}`);
   assert.equal(longVert.vidW % 2, 0);
   assert.equal(longVert.vidH % 2, 0);
 });
