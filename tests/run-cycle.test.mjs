@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { defaultState } from "../src/gist-state.mjs";
-import { runCycle, checkScheduledPostingSlot } from "../src/run-cycle.mjs";
+import { runCycle, checkScheduledPostingSlot, DEFAULT_POSTING_HOURS_TR } from "../src/run-cycle.mjs";
 
 function makeDeps(overrides = {}) {
   let state = { ...defaultState(), ...(overrides.initialState || {}) };
@@ -197,18 +197,19 @@ test("checkScheduledPostingSlot matches Turkey UTC+3 hours within first 25 minut
   );
 });
 
-test("default checkScheduledPostingSlot supports 15 high-volume daily slots (10:00 through 00:00 TR) and skips night hours", () => {
-  // 16:05 TR (13:05 UTC) should trigger by default
+test("default checkScheduledPostingSlot uses @kirvemya golden warm-up hours (11, 15, 18, 20, 22 TR) and skips off-hours to prevent cannibalization", () => {
+  assert.deepEqual(DEFAULT_POSTING_HOURS_TR, [11, 15, 18, 20, 22]);
+  // 22:05 TR (19:05 UTC) prime-time golden hour should trigger
   assert.equal(
-    checkScheduledPostingSlot(new Date("2026-12-30T13:05:00Z")),
-    "2026-12-30-16"
+    checkScheduledPostingSlot(new Date("2026-12-30T19:05:00Z")),
+    "2026-12-30-22"
   );
-  // 00:10 TR (21:10 UTC previous day) should trigger by default
+  // 12:10 TR (09:10 UTC — 1 hour after 11:00) must NOT trigger so posts don't cannibalize
   assert.equal(
-    checkScheduledPostingSlot(new Date("2026-12-30T21:10:00Z")),
-    "2026-12-31-00"
+    checkScheduledPostingSlot(new Date("2026-12-30T09:10:00Z")),
+    null
   );
-  // 04:10 TR (01:10 UTC) should NOT trigger by default
+  // 04:10 TR (01:10 UTC) should NOT trigger
   assert.equal(
     checkScheduledPostingSlot(new Date("2026-12-30T01:10:00Z")),
     null

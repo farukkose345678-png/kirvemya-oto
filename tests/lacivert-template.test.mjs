@@ -9,6 +9,7 @@ import {
   computeLayoutBounds,
   buildOverlayHtml,
   buildVideoFilterComplex,
+  buildFfmpegEncodeArgs,
   renderKirvemyaReel,
 } from "../src/renderer.mjs";
 
@@ -92,19 +93,26 @@ test("buildOverlayHtml renders #141C28 background, 3-dotless white Takip et butt
   assert.ok(boldFontIdx !== -1 && boldFontIdx < measureIdx, "must set 700 bold font before measuring wrapped caption lines");
 });
 
-test("buildVideoFilterComplex preserves aspect ratio via force_original_aspect_ratio=increase + crop and pads with #141C28", () => {
+test("buildVideoFilterComplex and buildFfmpegEncodeArgs apply 6000k Full HD bitrate, metadata scrubbing, and crisp color polish", () => {
   const fc = buildVideoFilterComplex({
     vidX: 98,
     vidY: 410,
     vidW: 884,
-    vidH: 1444,
+    vidH: 1080,
     timerX: 118,
-    timerY: 1770,
+    timerY: 1470,
   });
   assert.ok(fc.includes("force_original_aspect_ratio=increase"));
-  assert.ok(fc.includes("crop=884:1444"));
+  assert.ok(fc.includes("crop=884:1080"));
+  assert.ok(fc.includes("eq=contrast=1.03:saturation=1.05"));
   assert.ok(fc.includes("color=#141C28"));
   assert.ok(!fc.includes("#FCFCFC"));
+
+  const encodeArgs = buildFfmpegEncodeArgs("/tmp/out.mp4");
+  assert.ok(encodeArgs.includes("-map_metadata") && encodeArgs[encodeArgs.indexOf("-map_metadata") + 1] === "-1");
+  assert.ok(encodeArgs[encodeArgs.indexOf("-crf") + 1] === "18");
+  assert.ok(encodeArgs[encodeArgs.indexOf("-maxrate") + 1] === "6000k");
+  assert.ok(encodeArgs[encodeArgs.indexOf("-bufsize") + 1] === "12000k");
 });
 
 test("renderKirvemyaReel end-to-end produces a 1080x1920 MP4 with #141C28 background pixels", async () => {

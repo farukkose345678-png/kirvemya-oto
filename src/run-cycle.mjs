@@ -51,9 +51,7 @@ function hashFingerprint(secret) {
   return crypto.createHash("sha256").update(String(secret)).digest("hex").slice(0, 16);
 }
 
-export const DEFAULT_POSTING_HOURS_TR = [
-  10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 0,
-];
+export const DEFAULT_POSTING_HOURS_TR = [11, 15, 18, 20, 22];
 
 export function checkScheduledPostingSlot(
   now,

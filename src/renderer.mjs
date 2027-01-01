@@ -129,10 +129,33 @@ export function computeLayoutBounds({
 
 export function buildVideoFilterComplex(layout) {
   return (
-    `[0:v]scale=${layout.vidW}:${layout.vidH}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=lanczos,crop=${layout.vidW}:${layout.vidH},setsar=1,pad=1080:1920:${layout.vidX}:${layout.vidY}:color=${THEME_BG_HEX}[bg];` +
+    `[0:v]crop=trunc(iw*0.97/2)*2:trunc(ih*0.97/2)*2,eq=contrast=1.03:saturation=1.05,scale=${layout.vidW}:${layout.vidH}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=lanczos,crop=${layout.vidW}:${layout.vidH},setsar=1,pad=1080:1920:${layout.vidX}:${layout.vidY}:color=${THEME_BG_HEX}[bg];` +
     `[bg][2:v]overlay=${layout.timerX}:${layout.timerY}:eof_action=repeat:format=auto[with_timer];` +
     `[with_timer][1:v]overlay=0:0:format=auto,setsar=1,format=yuv420p[outv]`
   );
+}
+
+export function buildFfmpegEncodeArgs(outputMp4Path) {
+  return [
+    "-map_metadata",
+    "-1",
+    "-r",
+    "30",
+    "-c:v",
+    "libx264",
+    "-preset",
+    "medium",
+    "-crf",
+    "18",
+    "-maxrate",
+    "6000k",
+    "-bufsize",
+    "12000k",
+    "-movflags",
+    "+faststart",
+    "-shortest",
+    outputMp4Path,
+  ];
 }
 
 export function buildOverlayHtml({
@@ -618,24 +641,7 @@ export async function renderKirvemyaReel({
     }
 
     fs.mkdirSync(path.dirname(outputMp4Path), { recursive: true });
-    args.push(
-      "-r",
-      "30",
-      "-c:v",
-      "libx264",
-      "-preset",
-      "medium",
-      "-crf",
-      "20",
-      "-maxrate",
-      "2000k",
-      "-bufsize",
-      "4000k",
-      "-movflags",
-      "+faststart",
-      "-shortest",
-      outputMp4Path
-    );
+    args.push(...buildFfmpegEncodeArgs(outputMp4Path));
 
     execFileSync("ffmpeg", args, { stdio: "inherit" });
     const stat = fs.statSync(outputMp4Path);
