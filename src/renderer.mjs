@@ -127,9 +127,10 @@ export function computeLayoutBounds({
   };
 }
 
-export function buildVideoFilterComplex(layout) {
+export function buildVideoFilterComplex(layout, { mirror = false } = {}) {
+  const mirrorPrefix = mirror ? "hflip,setpts=PTS/1.05," : "";
   return (
-    `[0:v]crop=trunc(iw*0.97/2)*2:trunc(ih*0.97/2)*2,eq=contrast=1.03:saturation=1.05,scale=${layout.vidW}:${layout.vidH}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=lanczos,crop=${layout.vidW}:${layout.vidH},setsar=1,pad=1080:1920:${layout.vidX}:${layout.vidY}:color=${THEME_BG_HEX}[bg];` +
+    `[0:v]${mirrorPrefix}crop=trunc(iw*0.97/2)*2:trunc(ih*0.97/2)*2,eq=contrast=1.03:saturation=1.05,scale=${layout.vidW}:${layout.vidH}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=lanczos,crop=${layout.vidW}:${layout.vidH},setsar=1,pad=1080:1920:${layout.vidX}:${layout.vidY}:color=${THEME_BG_HEX}[bg];` +
     `[bg][2:v]overlay=${layout.timerX}:${layout.timerY}:eof_action=repeat:format=auto[with_timer];` +
     `[with_timer][1:v]overlay=0:0:format=auto,setsar=1,format=yuv420p[outv]`
   );
@@ -575,6 +576,7 @@ export async function renderKirvemyaReel({
   videoUrl = null,
   videoPath = null,
   outputMp4Path,
+  mirror = false,
   workDir = null,
   fetchImpl = fetch,
 }) {
@@ -593,17 +595,20 @@ export async function renderKirvemyaReel({
     }
 
     const probe = probeVideo(rawVideoPath);
+    const effectiveDurationSec = mirror
+      ? Math.max(1, probe.duration / 1.05)
+      : probe.duration;
     const browserPath = findBrowserBinary();
     const layout = generateOverlayAndTimerFrames({
       browserPath,
       tweetText: captionText,
       srcWidth: probe.width,
       srcHeight: probe.height,
-      durationSec: probe.duration,
+      durationSec: effectiveDurationSec,
       workDir: activeWorkDir,
     });
 
-    const filterComplex = buildVideoFilterComplex(layout);
+    const filterComplex = buildVideoFilterComplex(layout, { mirror });
 
     const args = [
       "-y",
@@ -626,18 +631,11 @@ export async function renderKirvemyaReel({
     ];
 
     if (probe.hasAudio) {
-      args.push(
-        "-map",
-        "0:a:0",
-        "-c:a",
-        "aac",
-        "-ar",
-        "48000",
-        "-ac",
-        "2",
-        "-b:a",
-        "192k"
-      );
+      args.push("-map", "0:a:0");
+      if (mirror) {
+        args.push("-af", "atempo=1.05");
+      }
+      args.push("-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k");
     }
 
     fs.mkdirSync(path.dirname(outputMp4Path), { recursive: true });

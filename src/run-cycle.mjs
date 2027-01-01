@@ -166,14 +166,19 @@ function buildApprovalMessageAndKeyboard({
     inline_keyboard = [
       [
         { text: "✅ Onayla", callback_data: `ap:${approvalId}:0` },
-        { text: "❌ Reddet", callback_data: `ap:${approvalId}:reject` },
+        { text: "🪞 Aynala & Onayla", callback_data: `ap:${approvalId}:m0` },
       ],
+      [{ text: "❌ Reddet", callback_data: `ap:${approvalId}:reject` }],
     ];
   } else if (options.length > 1) {
     inline_keyboard = [
       options.map((_, idx) => ({
         text: `✅ ${idx + 1}`,
         callback_data: `ap:${approvalId}:${idx}`,
+      })),
+      options.map((_, idx) => ({
+        text: `🪞 ${idx + 1}`,
+        callback_data: `ap:${approvalId}:m${idx}`,
       })),
       [{ text: "❌ Reddet", callback_data: `ap:${approvalId}:reject` }],
     ];
@@ -322,9 +327,18 @@ export async function runCycle(config, customDeps = defaultDeps) {
 
   const immediateJobs = [];
 
-  const enqueueApprovedPending = async (pending, chosenCaption, overrideImmediate = false, overrideTag = undefined) => {
+  const enqueueApprovedPending = async (
+    pending,
+    chosenCaption,
+    overrideImmediate = false,
+    overrideTag = undefined,
+    overrideMirror = undefined
+  ) => {
     const finalTag = overrideTag !== undefined ? overrideTag : pending.tagUsername || null;
     const isImmediate = Boolean(pending.immediate || overrideImmediate);
+    const isMirror = Boolean(
+      overrideMirror !== undefined ? overrideMirror : pending.mirror
+    );
     const job = {
       tweetId: pending.sourceId,
       tweetUrl: pending.sourceUrl,
@@ -333,6 +347,7 @@ export async function runCycle(config, customDeps = defaultDeps) {
       videoUrl: pending.videoUrl || null,
       customCaption: chosenCaption,
       tagUsername: finalTag,
+      ...(isMirror ? { mirror: true } : {}),
       addedAt: now.toISOString(),
       retries: 0,
     };
@@ -343,7 +358,7 @@ export async function runCycle(config, customDeps = defaultDeps) {
         botToken,
         chatId: allowedChatId,
         text:
-          `⏳ Onaylandı! Şimdi hazırlanıp paylaşılıyor...\n📝 "${chosenCaption}"` +
+          `⏳ Onaylandı${isMirror ? " (🪞 Aynalı Mod)" : ""}! Şimdi hazırlanıp paylaşılıyor...\n📝 "${chosenCaption}"` +
           (finalTag ? `\n👤 Etiket: @${finalTag}` : ""),
       });
     } else {
@@ -352,15 +367,15 @@ export async function runCycle(config, customDeps = defaultDeps) {
         botToken,
         chatId: allowedChatId,
         text:
-          `✅ Onaylandı ve kuyruğa eklendi! (Sıra: #${state.queue.length})\n📝 "${chosenCaption}"` +
+          `✅ Onaylandı${isMirror ? " (🪞 Aynalı Mod)" : ""} ve kuyruğa eklendi! (Sıra: #${state.queue.length})\n📝 "${chosenCaption}"` +
           (finalTag ? `\n👤 Etiket: @${finalTag}` : ""),
       });
     }
   };
 
-  // 2a. Process inline button callbacks (Onay 1/2/3 or Reddet)
+  // 2a. Process inline button callbacks (Onay 1/2/3, Aynala m0/m1/m2, or Reddet)
   for (const cb of callbacks) {
-    const m = String(cb.data || "").match(/^ap:([A-Za-z0-9_-]+):(reject|\d+)$/);
+    const m = String(cb.data || "").match(/^ap:([A-Za-z0-9_-]+):(reject|m?\d+)$/);
     if (!m) continue;
     const [, approvalId, choice] = m;
     const idx = state.pendingApprovals.findIndex(
@@ -394,16 +409,23 @@ export async function runCycle(config, customDeps = defaultDeps) {
       continue;
     }
 
-    const optIdx = Number(choice);
+    const isMirrorChoice = choice.startsWith("m");
+    const optIdx = Number(isMirrorChoice ? choice.slice(1) : choice);
     const chosenCaption = pending.options?.[optIdx] ?? pending.options?.[0] ?? "";
     await deps
       .answerTelegramCallbackQuery({
         botToken,
         callbackQueryId: cb.callbackQueryId,
-        text: "Onaylandı ✅",
+        text: isMirrorChoice ? "Aynalanıp onaylandı 🪞✅" : "Onaylandı ✅",
       })
       .catch(() => {});
-    await enqueueApprovedPending(pending, chosenCaption);
+    await enqueueApprovedPending(
+      pending,
+      chosenCaption,
+      false,
+      undefined,
+      isMirrorChoice || Boolean(pending.mirror)
+    );
   }
 
   // 2b. Process incoming text/video messages
@@ -461,7 +483,8 @@ export async function runCycle(config, customDeps = defaultDeps) {
         pending,
         chosenCaption,
         replyIntent.immediate,
-        nextTag
+        nextTag,
+        Boolean(replyIntent.mirror || pending.mirror)
       );
       continue;
     }
@@ -662,6 +685,7 @@ export async function runCycle(config, customDeps = defaultDeps) {
             options,
             tagUsername,
             immediate: Boolean(cmd.immediate),
+            ...(cmd.mirror ? { mirror: true } : {}),
             previewMessageId: sent?.messageId || null,
             createdAt: now.toISOString(),
           });
@@ -688,6 +712,7 @@ export async function runCycle(config, customDeps = defaultDeps) {
         customCaption: cmd.customCaption,
         tagAuthor: Boolean(cmd.tagAuthor),
         explicitTagUsername: cmd.explicitTagUsername || null,
+        ...(cmd.mirror ? { mirror: true } : {}),
         addedAt: now.toISOString(),
         retries: 0,
       };
@@ -782,6 +807,7 @@ export async function runCycle(config, customDeps = defaultDeps) {
         videoUrl: renderVideoUrl,
         videoPath: renderVideoPath,
         outputMp4Path: outPath,
+        mirror: Boolean(job.mirror),
       });
 
       const currentIgToken = state.igAccessToken || igAccessToken;

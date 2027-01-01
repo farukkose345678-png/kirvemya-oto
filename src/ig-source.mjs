@@ -24,6 +24,7 @@ export function parseUserNoteIntent(rawNote) {
   let requireApproval = false;
   let tagAuthor = false;
   let explicitTagUsername = null;
+  let mirror = false;
 
   if (/(?:^|\s)\/hemen(?=\s|$)/i.test(rem)) {
     immediate = true;
@@ -43,6 +44,10 @@ export function parseUserNoteIntent(rawNote) {
   if (/(?:^|\s)\/onay(?=\s|$)/i.test(rem)) {
     requireApproval = true;
     rem = rem.replace(/(?:^|\s)\/onay(?=\s|$)/gi, " ");
+  }
+  if (/(?:^|\s)\/?(?:ayna|aynala)(?=\s|$|[.,!])/i.test(rem)) {
+    mirror = true;
+    rem = rem.replace(/(?:^|\s)\/?(?:ayna|aynala)[.!,]*(?=\s|$)/gi, " ");
   }
 
   // "@username etiketle", "@username'yi etiketle", "(@username'i ETİKETLE)"
@@ -106,6 +111,7 @@ export function parseUserNoteIntent(rawNote) {
     tagAuthor,
     explicitTagUsername,
     customCaption,
+    ...(mirror ? { mirror: true } : {}),
   };
 }
 

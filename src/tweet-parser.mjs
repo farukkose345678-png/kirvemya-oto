@@ -66,6 +66,7 @@ export function parseTelegramCommand(rawInput, msgMeta = {}) {
       tweetUrl: foundX.tweetUrl,
       tweetId: foundX.tweetId,
       customCaption: intent.customCaption,
+      ...(intent.mirror ? { mirror: true } : {}),
     };
     if (intent.requireApproval || intent.tagAuthor || intent.explicitTagUsername) {
       return {
@@ -95,6 +96,7 @@ export function parseTelegramCommand(rawInput, msgMeta = {}) {
       tweetUrl: foundIg.igUrl,
       tweetId: `ig_${foundIg.shortcode}`,
       customCaption: intent.customCaption,
+      ...(intent.mirror ? { mirror: true } : {}),
     };
   }
 
@@ -114,6 +116,7 @@ export function parseTelegramCommand(rawInput, msgMeta = {}) {
       tweetUrl: `telegram://video/${uniqueSuffix}`,
       tweetId: `tg_${uniqueSuffix}`,
       customCaption: intent.customCaption,
+      ...(intent.mirror ? { mirror: true } : {}),
     };
   }
 
